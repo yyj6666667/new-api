@@ -7786,6 +7786,7 @@
     "The deployer serves one of these models: {{models}}, on a port from {{min}} to {{max}}, then enrolls with this token. No root access or public IP is needed.": "Trình triển khai phục vụ một trong các mô hình sau: {{models}}, trên cổng từ {{min}} đến {{max}}, rồi đăng ký bằng mã này. Không cần quyền root hay IP công khai.",
     "The enrollment token expired before it was used. Remove this node and add a new one.": "Mã đăng ký đã hết hạn trước khi được dùng. Hãy xóa nút này và thêm nút mới.",
     "Your machine serves a platform model and connects to the gateway on its own; it needs no public IP. A node serves customers after an administrator approves it, and you earn {{share}} of what customers pay for its requests.": "Máy của bạn phục vụ một mô hình của nền tảng và tự kết nối tới cổng; không cần IP công khai. Nút bắt đầu phục vụ khách hàng sau khi quản trị viên phê duyệt, và bạn nhận {{share}} số tiền khách hàng trả cho các yêu cầu của nút.",
-    "Your share": "Phần của bạn"
+    "Your share": "Phần của bạn",
+    "Supply": "Cung cấp"
   }
 }

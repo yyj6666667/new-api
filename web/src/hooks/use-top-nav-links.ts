@@ -86,6 +86,9 @@ export function useTopNavLinks(): TopNavLink[] {
     links.push({ title: t('Rankings'), href: '/rankings', requiresAuth })
   }
 
+  // Supply: contribute GPU compute; signed-out visitors are asked to sign in
+  links.push({ title: t('Supply'), href: '/provider', requiresAuth: !isAuthed })
+
   // Docs (supports external links)
   if (modules?.docs !== false) {
     if (docsLink) {

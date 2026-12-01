@@ -7786,6 +7786,7 @@
     "The deployer serves one of these models: {{models}}, on a port from {{min}} to {{max}}, then enrolls with this token. No root access or public IP is needed.": "Le déployeur sert l'un de ces modèles : {{models}}, sur un port de {{min}} à {{max}}, puis s'inscrit avec ce jeton. Aucun accès root ni IP publique n'est nécessaire.",
     "The enrollment token expired before it was used. Remove this node and add a new one.": "Le jeton d'inscription a expiré avant d'être utilisé. Supprimez ce nœud et ajoutez-en un nouveau.",
     "Your machine serves a platform model and connects to the gateway on its own; it needs no public IP. A node serves customers after an administrator approves it, and you earn {{share}} of what customers pay for its requests.": "Votre machine sert un modèle de la plateforme et se connecte seule à la passerelle ; aucune IP publique n'est nécessaire. Un nœud sert les clients après l'approbation d'un administrateur, et vous gagnez {{share}} de ce que les clients paient pour ses requêtes.",
-    "Your share": "Votre part"
+    "Your share": "Votre part",
+    "Supply": "Fournir"
   }
 }
