@@ -34,40 +34,43 @@ export function ProviderNodes() {
   const [overview, setOverview] = useState<ProviderOverview | null>(null)
   const enabled = overview?.enabled ?? false
 
+  // Dialogs sit outside SectionPageLayout: it renders only its slot children.
   return (
-    <SectionPageLayout>
-      <SectionPageLayout.Title>{t('My GPU Nodes')}</SectionPageLayout.Title>
-      <SectionPageLayout.Actions>
-        <Button disabled={!enabled} onClick={() => setAdding(true)}>
-          {t('Add node')}
-        </Button>
-      </SectionPageLayout.Actions>
-      <SectionPageLayout.Content>
-        <div className='space-y-4'>
-          {overview && !enabled ? (
-            <Alert>
-              <AlertDescription>
-                {t('Contributing compute is not open yet.')}
-              </AlertDescription>
-            </Alert>
-          ) : null}
-          {enabled ? (
-            <p className='text-muted-foreground text-sm'>
-              {t(
-                'Your machine runs {{model}} and connects to the gateway on its own; it needs no public IP. A node serves customers after an administrator approves it.',
-                { model: overview?.model }
-              )}
-            </p>
-          ) : null}
-          <ProviderNodeTable scope='own' onOverview={setOverview} />
-        </div>
-      </SectionPageLayout.Content>
+    <>
+      <SectionPageLayout>
+        <SectionPageLayout.Title>{t('My GPU Nodes')}</SectionPageLayout.Title>
+        <SectionPageLayout.Actions>
+          <Button disabled={!enabled} onClick={() => setAdding(true)}>
+            {t('Add node')}
+          </Button>
+        </SectionPageLayout.Actions>
+        <SectionPageLayout.Content>
+          <div className='space-y-4'>
+            {overview && !enabled ? (
+              <Alert>
+                <AlertDescription>
+                  {t('Contributing compute is not open yet.')}
+                </AlertDescription>
+              </Alert>
+            ) : null}
+            {enabled ? (
+              <p className='text-muted-foreground text-sm'>
+                {t(
+                  'Your machine runs {{model}} and connects to the gateway on its own; it needs no public IP. A node serves customers after an administrator approves it.',
+                  { model: overview?.model }
+                )}
+              </p>
+            ) : null}
+            <ProviderNodeTable scope='own' onOverview={setOverview} />
+          </div>
+        </SectionPageLayout.Content>
+      </SectionPageLayout>
       <AddNodeDialog
         open={adding}
         onOpenChange={setAdding}
         model={overview?.model ?? ''}
       />
-    </SectionPageLayout>
+    </>
   )
 }
 
