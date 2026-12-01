@@ -20,6 +20,7 @@ import {
   Activity,
   Box,
   ClipboardList,
+  Cpu,
   CreditCard,
   FileText,
   FlaskConical,
@@ -127,6 +128,11 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             url: '/security',
             icon: ShieldCheck,
           },
+          {
+            title: t('My GPU Nodes'),
+            url: '/provider',
+            icon: Cpu,
+          },
         ],
       },
       {
@@ -147,6 +153,11 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Users'),
             url: '/users',
             icon: Users,
+          },
+          {
+            title: t('GPU Node Review'),
+            url: '/provider-review',
+            icon: Cpu,
           },
           {
             title: t('Redemption Codes'),
