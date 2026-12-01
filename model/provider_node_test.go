@@ -113,6 +113,21 @@ func TestProviderNodeDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Model(&Ability{}).Where("channel_id = ?", channel.Id).Count(&abilityCount).Error)
 			assert.Equal(t, int64(1), abilityCount)
 
+			changed, err := SetProviderChannelStatus(channel.Id, []int{common.ChannelStatusEnabled}, common.ChannelStatusAutoDisabled)
+			require.NoError(t, err)
+			assert.False(t, changed, "a status outside from is left alone")
+			changed, err = SetProviderChannelStatus(channel.Id, []int{common.ChannelStatusManuallyDisabled}, common.ChannelStatusEnabled)
+			require.NoError(t, err)
+			assert.True(t, changed)
+			var enabledAbilities int64
+			require.NoError(t, db.Model(&Ability{}).Where("channel_id = ? AND enabled = ?", channel.Id, true).Count(&enabledAbilities).Error)
+			assert.Equal(t, int64(1), enabledAbilities, "abilities follow the channel")
+			changed, err = SetProviderChannelStatus(channel.Id, []int{common.ChannelStatusEnabled}, common.ChannelStatusAutoDisabled)
+			require.NoError(t, err)
+			assert.True(t, changed)
+			require.NoError(t, db.Model(&Ability{}).Where("channel_id = ? AND enabled = ?", channel.Id, true).Count(&enabledAbilities).Error)
+			assert.Equal(t, int64(0), enabledAbilities)
+
 			require.NoError(t, ApproveProviderNode(node.Id))
 			node, err = GetProviderNode(node.Id)
 			require.NoError(t, err)

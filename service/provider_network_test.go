@@ -83,6 +83,7 @@ type fakeEngine struct {
 	key     string
 	model   string
 	healthy bool
+	loading bool
 }
 
 func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -92,11 +93,24 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
-	if r.URL.Path != "/v1/models" || r.Header.Get("Authorization") != "Bearer "+e.key {
-		w.WriteHeader(http.StatusUnauthorized)
-		return
+	switch r.URL.Path {
+	case "/health":
+		// Like FreeToken: 200 while loading, with the phase in the body.
+		status := "ok"
+		if e.loading {
+			status = "loading"
+		}
+		_, _ = w.Write([]byte(`{"status":"` + status + `"}`))
+	case "/v1/models":
+		if r.Header.Get("Authorization") != "Bearer "+e.key {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		// Lists the model even while weights are still loading.
+		_, _ = w.Write([]byte(`{"data":[{"id":"` + e.model + `"}]}`))
+	default:
+		w.WriteHeader(http.StatusNotFound)
 	}
-	_, _ = w.Write([]byte(`{"data":[{"id":"` + e.model + `"}]}`))
 }
 
 func (e *fakeEngine) set(healthy bool, modelName string) {
@@ -175,6 +189,7 @@ func TestProviderNodeLifecycle(t *testing.T) {
 
 	engine.key = enrollment.Engine.Key
 	engine.set(true, "qwen-test")
+	engine.loading = true
 
 	// A device is matched only by the pre-auth key this gateway issued, and
 	// only while it carries the provider tag.
@@ -193,6 +208,22 @@ func TestProviderNodeLifecycle(t *testing.T) {
 
 	hs.setDevices(headscaleNode{Id: "91", IpAddresses: []string{"fd7a::1", "127.0.0.1"},
 		Tags: []string{ProviderTag}, PreAuthKey: &headscalePreAuthKey{Id: "1"}})
+	sweepTimes(2)
+	stored, err = model.GetProviderNode(node.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.ProviderNodeStatusEnrolled, stored.Status, "a loading engine is not ready")
+	assert.Contains(t, stored.LastError, "engine not ready: loading")
+
+	engine.mu.Lock()
+	engine.loading = false
+	engine.mu.Unlock()
+	// The gateway's channel cache is loaded before the node's channel exists
+	// and is not resynced in this test: approval and health transitions must
+	// not depend on it (production runs with the cache on).
+	previousCache := common.MemoryCacheEnabled
+	common.MemoryCacheEnabled = true
+	model.InitChannelCache()
+	t.Cleanup(func() { common.MemoryCacheEnabled = previousCache })
 	sweepTimes(1)
 	stored, err = model.GetProviderNode(node.Id)
 	require.NoError(t, err)
@@ -239,10 +270,13 @@ func TestProviderNodeLifecycle(t *testing.T) {
 	assert.Equal(t, common.ChannelStatusEnabled, channelStatus(t, stored.ChannelId))
 
 	// A manual disable by an administrator is never undone by the sweeper.
-	model.UpdateChannelStatus(stored.ChannelId, "", common.ChannelStatusManuallyDisabled, "admin")
+	setStatus := func(status int) {
+		require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", stored.ChannelId).Update("status", status).Error)
+	}
+	setStatus(common.ChannelStatusManuallyDisabled)
 	sweepTimes(2)
 	assert.Equal(t, common.ChannelStatusManuallyDisabled, channelStatus(t, stored.ChannelId))
-	model.UpdateChannelStatus(stored.ChannelId, "", common.ChannelStatusEnabled, "admin")
+	setStatus(common.ChannelStatusEnabled)
 
 	// Revocation disables the channel for good; a failed device deletion is
 	// retried by the sweeper.

@@ -220,6 +220,30 @@ func PromoteProviderNodeToReview(node *ProviderNode, channel *Channel) error {
 	return err
 }
 
+// SetProviderChannelStatus moves a provider node's channel to status `to`,
+// but only from one of the expected statuses, writing the row and its
+// abilities directly. Unlike UpdateChannelStatus it does not consult the
+// in-memory channel cache, which may not hold a channel created moments ago.
+// Other nodes pick the change up through the channel sync topic.
+func SetProviderChannelStatus(channelId int, from []int, to int) (bool, error) {
+	changed := false
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&Channel{}).Where("id = ? AND status IN ?", channelId, from).Update("status", to)
+		if result.Error != nil || result.RowsAffected == 0 {
+			return result.Error
+		}
+		changed = true
+		return tx.Model(&Ability{}).Where("channel_id = ?", channelId).
+			Select("enabled").Update("enabled", to == common.ChannelStatusEnabled).Error
+	})
+	if err != nil || !changed {
+		return false, err
+	}
+	CacheUpdateChannelStatus(channelId, to)
+	BumpSyncTopic(SyncTopicChannels)
+	return true, nil
+}
+
 func ApproveProviderNode(id int) error {
 	return transitionProviderNode(DB, id, []int{ProviderNodeStatusReview}, map[string]any{
 		"status": ProviderNodeStatusActive,

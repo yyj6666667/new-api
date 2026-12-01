@@ -238,8 +238,8 @@ func ApproveProviderNode(id int) error {
 	if node.Online {
 		status = common.ChannelStatusEnabled
 	}
-	model.UpdateChannelStatus(node.ChannelId, "", status, "provider node approved")
-	return nil
+	_, err = model.SetProviderChannelStatus(node.ChannelId, []int{common.ChannelStatusManuallyDisabled}, status)
+	return err
 }
 
 // RevokeProviderNode stops a node for good: its channel is disabled by hand
@@ -249,7 +249,10 @@ func RevokeProviderNode(ctx context.Context, node *model.ProviderNode) error {
 		return err
 	}
 	if node.ChannelId > 0 {
-		model.UpdateChannelStatus(node.ChannelId, "", common.ChannelStatusManuallyDisabled, "provider node revoked")
+		if _, err := model.SetProviderChannelStatus(node.ChannelId,
+			[]int{common.ChannelStatusEnabled, common.ChannelStatusAutoDisabled}, common.ChannelStatusManuallyDisabled); err != nil {
+			return err
+		}
 	}
 	if node.HeadscaleKeyId != "" {
 		_ = expireProviderAuthKey(ctx, node.HeadscaleKeyId)
@@ -397,14 +400,15 @@ func updateProviderNodeOnline(node *model.ProviderNode) {
 	if node.Status != model.ProviderNodeStatusActive || node.ChannelId == 0 {
 		return
 	}
-	channel, err := model.GetChannelById(node.ChannelId, false)
-	if err != nil || channel.Status == common.ChannelStatusManuallyDisabled {
-		return
+	// Only enabled <-> automatically disabled; a manual disable stays.
+	var err error
+	if online {
+		_, err = model.SetProviderChannelStatus(node.ChannelId, []int{common.ChannelStatusAutoDisabled}, common.ChannelStatusEnabled)
+	} else {
+		_, err = model.SetProviderChannelStatus(node.ChannelId, []int{common.ChannelStatusEnabled}, common.ChannelStatusAutoDisabled)
 	}
-	if online && channel.Status != common.ChannelStatusEnabled {
-		model.UpdateChannelStatus(node.ChannelId, "", common.ChannelStatusEnabled, "provider node back online")
-	} else if !online && channel.Status == common.ChannelStatusEnabled {
-		model.UpdateChannelStatus(node.ChannelId, "", common.ChannelStatusAutoDisabled, "provider node offline")
+	if err != nil {
+		common.SysError(common.LogText("provider node %d: set channel status: %v", node.Id, err))
 	}
 }
 
@@ -441,12 +445,41 @@ func promoteProviderNode(ctx context.Context, node *model.ProviderNode) {
 	updateProviderNodeOnline(node)
 }
 
-// probeProviderEngine checks that the engine is serving the platform model
-// with the key issued to this node.
+// probeProviderEngine checks that the engine is ready and serving the
+// platform model with the key issued to this node. An engine can list its
+// model while weights are still loading, so /health must also report ready.
 func probeProviderEngine(ctx context.Context, ip, engineKey string) error {
 	setting := operation_setting.GetProviderSetting()
 	base := "http://" + net.JoinHostPort(ip, strconv.Itoa(setting.EnginePort))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/models", nil)
+	var health struct {
+		Status string `json:"status"`
+	}
+	if err := getProviderEngineJSON(ctx, base+"/health", engineKey, &health); err != nil {
+		return err
+	}
+	if health.Status != "" && !slices.Contains([]string{"ok", "healthy", "ready"}, strings.ToLower(health.Status)) {
+		return fmt.Errorf("engine not ready: %s", health.Status)
+	}
+	var models struct {
+		Data []struct {
+			Id string `json:"id"`
+		} `json:"data"`
+	}
+	if err := getProviderEngineJSON(ctx, base+"/v1/models", engineKey, &models); err != nil {
+		return err
+	}
+	for _, m := range models.Data {
+		if m.Id == setting.Model {
+			return nil
+		}
+	}
+	return fmt.Errorf("engine does not serve %s", setting.Model)
+}
+
+// getProviderEngineJSON GETs a JSON document from a node's engine. A body
+// that is not JSON is accepted for /health (out stays zero).
+func getProviderEngineJSON(ctx context.Context, url, engineKey string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
@@ -457,23 +490,14 @@ func probeProviderEngine(ctx context.Context, ip, engineKey string) error {
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	path := req.URL.Path
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("engine /v1/models: HTTP %d", resp.StatusCode)
+		return fmt.Errorf("engine %s: HTTP %d", path, resp.StatusCode)
 	}
-	var models struct {
-		Data []struct {
-			Id string `json:"id"`
-		} `json:"data"`
+	if err := common.Unmarshal(data, out); err != nil && path != "/health" {
+		return fmt.Errorf("engine %s: %w", path, err)
 	}
-	if err := common.Unmarshal(data, &models); err != nil {
-		return fmt.Errorf("engine /v1/models: %w", err)
-	}
-	for _, m := range models.Data {
-		if m.Id == setting.Model {
-			return nil
-		}
-	}
-	return fmt.Errorf("engine does not serve %s", setting.Model)
+	return nil
 }
 
 func firstIPv4(addrs []string) string {
