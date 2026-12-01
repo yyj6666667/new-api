@@ -556,5 +556,8 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		Group:            relayInfo.UsingGroup,
 		Other:            other,
 	})
+	if summary.hasBillableUsage() {
+		RecordProviderEarning(ctx, relayInfo.ChannelId, logModel, summary.PromptTokens, summary.CompletionTokens, summary.Quota)
+	}
 	relayInfo.PerformanceOutputTokens = int64(summary.CompletionTokens)
 }

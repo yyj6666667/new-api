@@ -63,6 +63,10 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/provider/admin/nodes":              accessTokenSessionRule,
 	"POST /api/provider/admin/nodes/:id/approve": accessTokenSessionRule,
 	"POST /api/provider/admin/nodes/:id/revoke":  accessTokenSessionRule,
+	"GET /api/provider/earnings":                 accessTokenSessionRule,
+	"GET /api/provider/earnings/summary":         accessTokenSessionRule,
+	"GET /api/provider/admin/earnings":           accessTokenSessionRule,
+	"GET /api/provider/admin/earners":            accessTokenSessionRule,
 	"GET /api/verify/methods":                    accessTokenAnyRule,
 	"POST /api/verify":                           accessTokenAnyRule,
 

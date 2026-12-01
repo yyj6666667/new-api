@@ -2,20 +2,45 @@ package service
 
 import (
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// forwardProxy stands in for the gateway's userspace tailscaled: engines are
+// reachable only through it, and it counts what it forwards.
+type forwardProxy struct{ hits atomic.Int64 }
+
+func (p *forwardProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p.hits.Add(1)
+	out, err := http.NewRequestWithContext(r.Context(), r.Method, r.URL.String(), r.Body)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	out.Header = r.Header.Clone()
+	resp, err := (&http.Transport{Proxy: nil}).RoundTrip(out)
+	if err != nil {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
+}
 
 // fakeHeadscale implements the Headscale API calls the gateway makes.
 type fakeHeadscale struct {
@@ -133,9 +158,10 @@ func sweepTimes(n int) {
 }
 
 func TestProviderNodeLifecycle(t *testing.T) {
-	require.NoError(t, model.DB.AutoMigrate(&model.ProviderNode{}, &model.Ability{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.ProviderNode{}, &model.ProviderEarning{}, &model.Ability{}))
 	t.Cleanup(func() {
 		model.DB.Exec("DELETE FROM provider_nodes")
+		model.DB.Exec("DELETE FROM provider_earnings")
 		model.DB.Exec("DELETE FROM channels")
 		model.DB.Exec("DELETE FROM abilities")
 	})
@@ -153,14 +179,23 @@ func TestProviderNodeLifecycle(t *testing.T) {
 	t.Setenv("DIBU_HEADSCALE_API_KEY", "hs-api-key")
 	t.Setenv("DIBU_HEADSCALE_USER", "1")
 	t.Setenv("DIBU_PROVIDER_LOGIN_SERVER", "https://hs.example")
+	proxy := &forwardProxy{}
+	proxyServer := httptest.NewServer(proxy)
+	t.Cleanup(proxyServer.Close)
+	t.Setenv("DIBU_PROVIDER_TAILNET_PROXY", proxyServer.URL)
 	setting := operation_setting.GetProviderSetting()
 	previous := *setting
 	t.Cleanup(func() { *setting = previous })
+	port, err := strconv.Atoi(enginePort)
+	require.NoError(t, err)
 	setting.Enabled = true
-	setting.Model = "qwen-test"
-	setting.EnginePort, _ = strconv.Atoi(enginePort)
+	setting.Models = []operation_setting.ProviderModel{
+		{Name: "qwen-test", ParamOverride: `{"temperature":0}`},
+		{Name: "smaller-model"},
+	}
+	setting.EnginePortMin, setting.EnginePortMax = port, port
 	setting.ChannelGroup = "community"
-	setting.ParamOverride = `{"temperature":0}`
+	setting.RevenueShare = 0.7
 	require.True(t, operation_setting.ProviderNetworkReady())
 
 	// Enrollment redeems the one-time token exactly once.
@@ -170,20 +205,37 @@ func TestProviderNodeLifecycle(t *testing.T) {
 		EnrollExpiresAt: common.GetTimestamp() + 600}
 	require.NoError(t, model.CreateProviderNode(node))
 
-	enrollment, err := EnrollProviderNode(context.Background(), token, "RTX 5090", "0.1.0")
+	request := ProviderEnrollRequest{Token: token, Model: "qwen-test", Port: port, Gpu: "RTX 5090", AgentVersion: "0.1.0"}
+
+	// A model outside the catalog or a port outside the range is rejected
+	// before the token is touched, so the deployer can fix it and retry.
+	bad := request
+	bad.Model = "not-in-catalog"
+	_, err = EnrollProviderNode(context.Background(), bad)
+	assert.ErrorIs(t, err, ErrProviderEnrollModel)
+	bad = request
+	bad.Port = port + 1
+	_, err = EnrollProviderNode(context.Background(), bad)
+	assert.ErrorIs(t, err, ErrProviderEnrollPort)
+	assert.Empty(t, hs.keysIssued)
+
+	enrollment, err := EnrollProviderNode(context.Background(), request)
 	require.NoError(t, err)
 	assert.Equal(t, node.Id, enrollment.NodeId)
 	assert.Equal(t, "https://hs.example", enrollment.LoginServer)
 	assert.Equal(t, "hskey-1", enrollment.AuthKey)
 	assert.Equal(t, "qwen-test", enrollment.Engine.Model)
+	assert.Equal(t, port, enrollment.Engine.Port)
 	assert.NotEmpty(t, enrollment.Engine.Key)
 	require.Len(t, hs.keysIssued, 1)
 	assert.Equal(t, false, hs.keysIssued[0]["reusable"], "pre-auth keys are single-use")
 	assert.Equal(t, []any{ProviderTag}, hs.keysIssued[0]["aclTags"])
 
-	_, err = EnrollProviderNode(context.Background(), token, "", "")
+	_, err = EnrollProviderNode(context.Background(), request)
 	assert.ErrorIs(t, err, ErrProviderEnrollInvalid, "replay is rejected")
-	_, err = EnrollProviderNode(context.Background(), "dpe_wrong", "", "")
+	wrong := request
+	wrong.Token = "dpe_wrong"
+	_, err = EnrollProviderNode(context.Background(), wrong)
 	assert.ErrorIs(t, err, ErrProviderEnrollInvalid)
 	assert.Len(t, hs.keysIssued, 1, "rejected tokens never reach Headscale")
 
@@ -236,7 +288,9 @@ func TestProviderNodeLifecycle(t *testing.T) {
 	assert.Equal(t, enrollment.Engine.Key, channel.Key)
 	assert.Equal(t, "qwen-test", channel.Models)
 	assert.Equal(t, "community", channel.Group)
-	assert.Equal(t, `{"temperature":0}`, *channel.ParamOverride)
+	assert.Equal(t, `{"temperature":0}`, *channel.ParamOverride, "param override comes from the catalog entry")
+	assert.Equal(t, proxyServer.URL, channel.GetSetting().Proxy, "the channel reaches the node through the tailnet proxy")
+	assert.Positive(t, proxy.hits.Load(), "probes go through the tailnet proxy")
 
 	// Review nodes track health but never touch their channel.
 	sweepTimes(2)
@@ -245,6 +299,33 @@ func TestProviderNodeLifecycle(t *testing.T) {
 	require.NoError(t, ApproveProviderNode(node.Id))
 	assert.Equal(t, common.ChannelStatusEnabled, channelStatus(t, stored.ChannelId), "a healthy node serves on approval")
 	assert.ErrorIs(t, ApproveProviderNode(node.Id), model.ErrProviderNodeStateChanged)
+
+	// Settlement credits the node's owner with the configured share, once
+	// per request; other channels and free requests credit nothing.
+	settle := func(requestId string, channelId, quota int) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		c.Set(common.RequestIdKey, requestId)
+		RecordProviderEarning(c, channelId, "qwen-test", 120, 30, quota)
+	}
+	settle("req-a", stored.ChannelId, 1001)
+	settle("req-a", stored.ChannelId, 1001)
+	settle("req-b", stored.ChannelId+1000, 500)
+	settle("req-c", stored.ChannelId, 0)
+	entries, total, err := model.ListProviderEarnings(42, 0, 10)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), total)
+	assert.Equal(t, "req-a", entries[0].RequestId)
+	assert.Equal(t, node.Id, entries[0].NodeId)
+	assert.Equal(t, 1001, entries[0].CustomerQuota)
+	assert.Equal(t, 700, entries[0].Quota, "70% of 1001, truncated")
+	assert.Equal(t, 150, entries[0].PromptTokens+entries[0].CompletionTokens)
+	setting.RevenueShare = 1.5
+	settle("req-d", stored.ChannelId, 100)
+	entries, _, err = model.ListProviderEarnings(42, 0, 1)
+	require.NoError(t, err)
+	assert.Equal(t, 0, entries[0].Quota, "an out-of-range share pays nothing rather than more than the charge")
+	setting.RevenueShare = 0.7
 
 	// Offline after three failed probes; back after two good ones.
 	engine.set(false, "qwen-test")

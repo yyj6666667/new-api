@@ -37,12 +37,13 @@ export function getProviderNodeState(
         ? {
             labelKey: 'Expired',
             descriptionKey:
-              'The join command expired before it was used. Remove this node and add a new one.',
+              'The enrollment token expired before it was used. Remove this node and add a new one.',
             variant: 'neutral',
           }
         : {
             labelKey: 'Waiting for machine',
-            descriptionKey: 'Run the join command on your GPU machine.',
+            descriptionKey:
+              'Give the enrollment token to the deployer on your GPU machine.',
             variant: 'info',
           }
     case PROVIDER_NODE_STATUS.ENROLLED:
@@ -81,12 +82,25 @@ export function getProviderNodeState(
   }
 }
 
-export function buildJoinCommand(origin: string, token: string): string {
+// The reference connector command; deployers may call the API directly.
+export function buildJoinCommand(
+  origin: string,
+  token: string,
+  model: string,
+  port: number
+): string {
   return [
     'dibu-provider join',
     `  --server ${origin}`,
     `  --token ${token}`,
-    '  --engine-bin /path/to/ft',
-    '  --model-path /path/to/model',
+    `  --model ${model}`,
+    `  --port ${port}`,
   ].join(' \\\n')
+}
+
+// Start of the viewer's local day, in Unix seconds.
+export function startOfLocalDay(now: Date): number {
+  const start = new Date(now)
+  start.setHours(0, 0, 0, 0)
+  return Math.floor(start.getTime() / 1000)
 }

@@ -42,6 +42,8 @@ type ProviderNode struct {
 	HeadscaleNodeId string `json:"-" gorm:"type:varchar(32)"`
 	TailnetIp       string `json:"tailnet_ip" gorm:"type:varchar(64)"`
 	EngineKey       string `json:"-" gorm:"type:text"`
+	Model           string `json:"model" gorm:"type:varchar(128)"` // catalog model the deployer declared at enrollment
+	EnginePort      int    `json:"engine_port"`                    // engine port on the node, reached over the tailnet
 	ChannelId       int    `json:"channel_id" gorm:"index"`
 	Gpu             string `json:"gpu" gorm:"type:varchar(255)"`
 	AgentVersion    string `json:"agent_version" gorm:"type:varchar(32)"`
@@ -93,6 +95,14 @@ func GetPendingProviderNodeByToken(tokenHash string, now int64) (*ProviderNode, 
 	return &node, err
 }
 
+// GetProviderNodeByChannel finds the node behind a provider channel; it is
+// how settlement attributes a request to the node that served it.
+func GetProviderNodeByChannel(channelId int) (*ProviderNode, error) {
+	var node ProviderNode
+	err := DB.Select("id", "user_id").First(&node, "channel_id = ?", channelId).Error
+	return &node, err
+}
+
 func ListProviderNodes(userId int, startIdx, pageSize int) ([]*ProviderNode, int64, error) {
 	query := DB.Model(&ProviderNode{})
 	if userId > 0 {
@@ -132,7 +142,7 @@ func transitionProviderNode(tx *gorm.DB, id int, from []int, fields map[string]a
 }
 
 // RedeemProviderNode consumes the enrollment token exactly once.
-func RedeemProviderNode(id int, now int64, headscaleKeyId, engineKey, gpu, agentVersion string) error {
+func RedeemProviderNode(id int, now int64, headscaleKeyId, engineKey, modelName string, enginePort int, gpu, agentVersion string) error {
 	result := DB.Model(&ProviderNode{}).
 		Where("id = ? AND status = ? AND enroll_expires_at > ?", id, ProviderNodeStatusPending, now).
 		Updates(map[string]any{
@@ -141,6 +151,8 @@ func RedeemProviderNode(id int, now int64, headscaleKeyId, engineKey, gpu, agent
 			"enrolled_at":       now,
 			"headscale_key_id":  headscaleKeyId,
 			"engine_key":        engineKey,
+			"model":             modelName,
+			"engine_port":       enginePort,
 			"gpu":               gpu,
 			"agent_version":     agentVersion,
 			"updated_at":        now,

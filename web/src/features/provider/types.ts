@@ -33,6 +33,8 @@ export interface ProviderNode {
   enrolled_at: number
   tailnet_ip: string
   channel_id: number
+  model: string
+  engine_port: number
   gpu: string
   agent_version: string
   online: boolean
@@ -41,9 +43,17 @@ export interface ProviderNode {
   created_at: number
 }
 
+export interface ProviderCatalogModel {
+  name: string
+  source: string
+}
+
 export interface ProviderOverview {
   enabled: boolean
-  model: string
+  models: ProviderCatalogModel[]
+  engine_port_min: number
+  engine_port_max: number
+  revenue_share: number
   page: number
   page_size: number
   total: number
@@ -56,3 +66,53 @@ export interface CreatedProviderNode {
 }
 
 export type ProviderNodeScope = 'own' | 'admin'
+
+// Quota amounts are in New API quota units; format with formatQuota.
+export interface ProviderEarningTotals {
+  quota: number
+  customer_quota: number
+  requests: number
+  tokens: number
+}
+
+export interface ProviderEarningGroup extends ProviderEarningTotals {
+  id: number
+}
+
+export interface ProviderEarningSummary {
+  revenue_share: number
+  total: ProviderEarningTotals
+  since: ProviderEarningTotals
+  nodes: ProviderEarningGroup[]
+}
+
+export interface ProviderEarning {
+  id: number
+  request_id: string
+  user_id: number
+  node_id: number
+  channel_id: number
+  model_name: string
+  prompt_tokens: number
+  completion_tokens: number
+  customer_quota: number
+  quota: number
+  created_at: number
+}
+
+export interface Page<T> {
+  page: number
+  page_size: number
+  total: number
+  items: T[]
+}
+
+export interface ProviderEarner extends ProviderEarningGroup {
+  username: string
+}
+
+export interface ProviderEarnersOverview {
+  revenue_share: number
+  total: ProviderEarningTotals
+  page: Page<ProviderEarner>
+}

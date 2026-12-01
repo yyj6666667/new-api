@@ -29,7 +29,8 @@ import {
 import { EmptyState } from '@/components/empty-state'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
-import { formatTimestamp } from '@/lib/format'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber, formatQuota, formatTimestamp } from '@/lib/format'
 
 import {
   approveProviderNode,
@@ -39,10 +40,12 @@ import {
 import { getProviderNodeState } from '../lib'
 import {
   PROVIDER_NODE_STATUS,
+  type ProviderEarningGroup,
   type ProviderNode,
   type ProviderNodeScope,
   type ProviderOverview,
 } from '../types'
+import { PageNav } from './page-nav'
 
 const PAGE_SIZE = 20
 
@@ -51,13 +54,17 @@ type PendingAction = { kind: 'approve' | 'revoke'; node: ProviderNode }
 type ProviderNodeTableProps = {
   scope: ProviderNodeScope
   onOverview?: (overview: ProviderOverview) => void
+  // Per-node earnings, shown to the owner.
+  earnings?: ProviderEarningGroup[]
 }
 
 export function ProviderNodeTable({
   scope,
   onOverview,
+  earnings,
 }: ProviderNodeTableProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const queryClient = useQueryClient()
   const [page, setPage] = useState(1)
   const [action, setAction] = useState<PendingAction | null>(null)
@@ -90,7 +97,7 @@ export function ProviderNodeTable({
 
   const now = Math.floor(Date.now() / 1000)
   const nodes = data?.items ?? []
-  const totalPages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE))
+  const earningsByNode = new Map(earnings?.map((group) => [group.id, group]))
 
   const columns: StaticDataTableColumn<ProviderNode>[] = [
     {
@@ -126,6 +133,7 @@ export function ProviderNodeTable({
       header: t('Machine'),
       cell: (node) => (
         <div className='text-xs'>
+          <div className='font-medium'>{node.model || '-'}</div>
           <div>{node.gpu || '-'}</div>
           {node.last_error && node.status !== PROVIDER_NODE_STATUS.REVOKED ? (
             <div
@@ -138,6 +146,29 @@ export function ProviderNodeTable({
         </div>
       ),
     },
+    ...(earnings
+      ? [
+          {
+            id: 'earnings',
+            header: t('Earned'),
+            cell: (node: ProviderNode) => {
+              const group = earningsByNode.get(node.id)
+              return (
+                <div className='text-xs'>
+                  <div className='font-medium'>
+                    {formatQuota(group?.quota ?? 0)}
+                  </div>
+                  <div className='text-muted-foreground'>
+                    {t('Requests: {{value}}', {
+                      value: formatNumber(group?.requests ?? 0, locale),
+                    })}
+                  </div>
+                </div>
+              )
+            },
+          },
+        ]
+      : []),
     {
       id: 'last_ok',
       header: t('Last healthy'),
@@ -189,29 +220,12 @@ export function ProviderNodeTable({
           />
         }
       />
-      {totalPages > 1 ? (
-        <div className='flex items-center justify-end gap-2 text-sm'>
-          <Button
-            size='sm'
-            variant='outline'
-            disabled={page <= 1}
-            onClick={() => setPage((p) => p - 1)}
-          >
-            {t('Previous')}
-          </Button>
-          <span>
-            {page} / {totalPages}
-          </span>
-          <Button
-            size='sm'
-            variant='outline'
-            disabled={page >= totalPages}
-            onClick={() => setPage((p) => p + 1)}
-          >
-            {t('Next')}
-          </Button>
-        </div>
-      ) : null}
+      <PageNav
+        page={page}
+        total={data?.total ?? 0}
+        pageSize={PAGE_SIZE}
+        onPageChange={setPage}
+      />
       <ConfirmDialog
         open={action !== null}
         onOpenChange={(open) => !open && setAction(null)}

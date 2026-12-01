@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"crypto/subtle"
 	"errors"
 	"net/http"
 	"strconv"
@@ -18,8 +19,11 @@ import (
 const providerEnrollTokenPrefix = "dpe_"
 
 type providerOverview struct {
-	Enabled bool   `json:"enabled"`
-	Model   string `json:"model"`
+	Enabled       bool                   `json:"enabled"`
+	Models        []providerCatalogModel `json:"models"`
+	EnginePortMin int                    `json:"engine_port_min"`
+	EnginePortMax int                    `json:"engine_port_max"`
+	RevenueShare  float64                `json:"revenue_share"`
 	*common.PageInfo
 }
 
@@ -42,10 +46,14 @@ func listProviderNodes(c *gin.Context, userId int) {
 	}
 	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(nodes)
+	setting := operation_setting.GetProviderSetting()
 	common.ApiSuccess(c, providerOverview{
-		Enabled:  operation_setting.ProviderNetworkReady(),
-		Model:    operation_setting.GetProviderSetting().Model,
-		PageInfo: pageInfo,
+		Enabled:       operation_setting.ProviderNetworkReady(),
+		Models:        providerCatalogModels(),
+		EnginePortMin: setting.EnginePortMin,
+		EnginePortMax: setting.EnginePortMax,
+		RevenueShare:  operation_setting.ProviderRevenueShare(),
+		PageInfo:      pageInfo,
 	})
 }
 
@@ -150,35 +158,112 @@ func providerStateError(c *gin.Context, err error) {
 	common.ApiError(c, err)
 }
 
-type enrollProviderNodeRequest struct {
-	Token        string `json:"token"`
-	Gpu          string `json:"gpu"`
-	AgentVersion string `json:"agent_version"`
+// The deployer API below is not a web console API: it answers with plain
+// HTTP status codes and English messages for machines.
+
+func providerAgentError(c *gin.Context, status int, message string) {
+	c.JSON(status, gin.H{"success": false, "message": message})
 }
 
-// EnrollProviderNode is the only call a provider agent makes: it trades a
-// one-time enrollment token for tailnet credentials and the engine profile.
-// It is not a web console API, so it answers with plain HTTP status codes.
+type providerCatalogModel struct {
+	Name   string `json:"name"`
+	Source string `json:"source"`
+}
+
+// providerCatalogModels is the public part of the model catalog.
+func providerCatalogModels() []providerCatalogModel {
+	setting := operation_setting.GetProviderSetting()
+	models := make([]providerCatalogModel, 0, len(setting.Models))
+	for _, m := range setting.Models {
+		models = append(models, providerCatalogModel{Name: m.Name, Source: m.Source})
+	}
+	return models
+}
+
+// GetProviderCatalog tells a deployer which models the platform accepts and
+// which engine ports a node may use. It is public and holds no secrets.
+func GetProviderCatalog(c *gin.Context) {
+	setting := operation_setting.GetProviderSetting()
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{
+		"enabled":         operation_setting.ProviderNetworkReady(),
+		"models":          providerCatalogModels(),
+		"engine_port_min": setting.EnginePortMin,
+		"engine_port_max": setting.EnginePortMax,
+	}})
+}
+
+// EnrollProviderNode is called once by the deployer: it trades a one-time
+// enrollment token, plus the model and port it serves, for tailnet
+// credentials and the engine key.
 func EnrollProviderNode(c *gin.Context) {
 	if !operation_setting.ProviderNetworkReady() {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": "provider network is not enabled"})
+		providerAgentError(c, http.StatusServiceUnavailable, "provider network is not enabled")
 		return
 	}
-	var req enrollProviderNodeRequest
+	var req service.ProviderEnrollRequest
 	if err := common.DecodeJson(c.Request.Body, &req); err != nil || !strings.HasPrefix(req.Token, providerEnrollTokenPrefix) {
-		c.JSON(http.StatusUnauthorized, gin.H{"success": false, "message": service.ErrProviderEnrollInvalid.Error()})
+		providerAgentError(c, http.StatusUnauthorized, service.ErrProviderEnrollInvalid.Error())
 		return
 	}
-	enrollment, err := service.EnrollProviderNode(c.Request.Context(), req.Token, req.Gpu, req.AgentVersion)
-	if errors.Is(err, service.ErrProviderEnrollInvalid) {
-		c.JSON(http.StatusUnauthorized, gin.H{"success": false, "message": err.Error()})
+	enrollment, err := service.EnrollProviderNode(c.Request.Context(), req)
+	switch {
+	case errors.Is(err, service.ErrProviderEnrollModel), errors.Is(err, service.ErrProviderEnrollPort):
+		providerAgentError(c, http.StatusBadRequest, err.Error())
 		return
-	}
-	if err != nil {
+	case errors.Is(err, service.ErrProviderEnrollInvalid):
+		providerAgentError(c, http.StatusUnauthorized, err.Error())
+		return
+	case err != nil:
 		common.SysError(common.LogText("provider enrollment failed: %v", err))
-		c.JSON(http.StatusBadGateway, gin.H{"success": false, "message": "enrollment failed, retry later"})
+		providerAgentError(c, http.StatusBadGateway, "enrollment failed, retry later")
 		return
 	}
 	common.SysLog(common.LogText("provider node %d enrolled", enrollment.NodeId))
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": enrollment})
+}
+
+// providerAgentState names a node's stage for deployers.
+func providerAgentState(node *model.ProviderNode) string {
+	switch node.Status {
+	case model.ProviderNodeStatusPending:
+		return "pending"
+	case model.ProviderNodeStatusEnrolled:
+		return "connecting"
+	case model.ProviderNodeStatusReview:
+		return "review"
+	case model.ProviderNodeStatusActive:
+		if node.Online {
+			return "online"
+		}
+		return "offline"
+	default:
+		return "removed"
+	}
+}
+
+// GetProviderAgentStatus lets a deployer read its node's state with the
+// engine key it was issued. It is read-only: the gateway decides the state
+// from its own probes, never from what a deployer reports.
+func GetProviderAgentStatus(c *gin.Context) {
+	key, ok := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer ")
+	id, _ := strconv.Atoi(c.Query("node_id"))
+	if !ok || key == "" || id <= 0 {
+		providerAgentError(c, http.StatusUnauthorized, "node_id and engine key required")
+		return
+	}
+	node, err := model.GetProviderNode(id)
+	// Compare in constant time; an unknown id and a wrong key look the same.
+	if err != nil || node.EngineKey == "" || subtle.ConstantTimeCompare([]byte(node.EngineKey), []byte(key)) != 1 {
+		providerAgentError(c, http.StatusUnauthorized, "unknown node or wrong engine key")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{
+		"node_id":    node.Id,
+		"state":      providerAgentState(node),
+		"model":      node.Model,
+		"port":       node.EnginePort,
+		"tailnet_ip": node.TailnetIp,
+		"last_ok_at": node.LastOkAt,
+		"last_error": node.LastError,
+	}})
 }

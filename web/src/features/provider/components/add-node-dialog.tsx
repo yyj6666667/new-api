@@ -31,20 +31,21 @@ import { formatTimestamp } from '@/lib/format'
 
 import { createProviderNode } from '../api'
 import { buildJoinCommand } from '../lib'
-import type { CreatedProviderNode } from '../types'
+import type { CreatedProviderNode, ProviderOverview } from '../types'
 
 type AddNodeDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
-  model: string
+  overview: ProviderOverview | null
 }
 
-// Creates a node and shows its join command exactly once; the token is not
-// stored by the server and cannot be shown again.
+// Creates a node and shows its enrollment token exactly once; the token is
+// not stored by the server and cannot be shown again. The deployer on the
+// GPU machine uses it to enroll the model it serves.
 export function AddNodeDialog({
   open,
   onOpenChange,
-  model,
+  overview,
 }: AddNodeDialogProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
@@ -69,19 +70,27 @@ export function AddNodeDialog({
     onOpenChange(next)
   }
 
+  const models = overview?.models ?? []
+  const portMin = overview?.engine_port_min ?? 0
+  const portMax = overview?.engine_port_max ?? 0
   const command = created
-    ? buildJoinCommand(window.location.origin, created.enroll_token)
+    ? buildJoinCommand(
+        window.location.origin,
+        created.enroll_token,
+        models[0]?.name ?? '<model>',
+        portMin
+      )
     : ''
 
   return (
     <Dialog
       open={open}
       onOpenChange={close}
-      title={created ? t('Join command') : t('Add a GPU node')}
+      title={created ? t('Enrollment token') : t('Add a GPU node')}
       description={
         created
           ? t(
-              'Run this on your GPU machine. It works once and is shown only now.'
+              'Give this token to the deployer on your GPU machine. It works once and is shown only now.'
             )
           : t('Give the machine a name you will recognize.')
       }
@@ -101,15 +110,18 @@ export function AddNodeDialog({
     >
       {created ? (
         <div className='space-y-3'>
-          <div className='relative'>
-            <pre className='bg-muted overflow-x-auto rounded-md p-3 pe-12 text-xs leading-relaxed'>
-              {command}
-            </pre>
-            <CopyButton
-              value={command}
-              className='absolute end-2 top-2'
-              aria-label={t('Copy join command')}
-            />
+          <div className='space-y-1'>
+            <Label>{t('Enrollment token')}</Label>
+            <div className='relative'>
+              <pre className='bg-muted overflow-x-auto rounded-md p-3 pe-12 font-mono text-xs'>
+                {created.enroll_token}
+              </pre>
+              <CopyButton
+                value={created.enroll_token}
+                className='absolute end-2 top-1.5'
+                aria-label={t('Copy enrollment token')}
+              />
+            </div>
           </div>
           <Alert>
             <AlertDescription className='space-y-1 text-sm'>
@@ -120,12 +132,29 @@ export function AddNodeDialog({
               </p>
               <p>
                 {t(
-                  'Replace the engine and model paths with your local FreeToken executable and the {{model}} weights. No root access is needed.',
-                  { model }
+                  'The deployer serves one of these models: {{models}}, on a port from {{min}} to {{max}}, then enrolls with this token. No root access or public IP is needed.',
+                  {
+                    models: models.map((m) => m.name).join(', '),
+                    min: portMin,
+                    max: portMax,
+                  }
                 )}
               </p>
             </AlertDescription>
           </Alert>
+          <div className='space-y-1'>
+            <Label>{t('Or connect with the reference connector')}</Label>
+            <div className='relative'>
+              <pre className='bg-muted overflow-x-auto rounded-md p-3 pe-12 text-xs leading-relaxed'>
+                {command}
+              </pre>
+              <CopyButton
+                value={command}
+                className='absolute end-2 top-2'
+                aria-label={t('Copy join command')}
+              />
+            </div>
+          </div>
         </div>
       ) : (
         <div className='space-y-2'>

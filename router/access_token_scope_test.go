@@ -55,8 +55,10 @@ var accessTokenExemptRoutes = []string{
 	"POST /api/user/auth/refresh",
 	"POST /api/user/auth/logout",
 
-	// Provider agent enrollment: authenticated by a one-time enrollment token.
+	// Provider deployer API: public catalog, one-time enrollment token, engine key.
+	"GET /api/provider/agent/models",
 	"POST /api/provider/agent/enroll",
+	"GET /api/provider/agent/status",
 
 	// Payment callbacks.
 	"POST /api/stripe/webhook",

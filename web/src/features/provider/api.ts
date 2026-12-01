@@ -21,6 +21,10 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 
 import type {
   CreatedProviderNode,
+  Page,
+  ProviderEarnersOverview,
+  ProviderEarning,
+  ProviderEarningSummary,
   ProviderNodeScope,
   ProviderOverview,
 } from './types'
@@ -66,4 +70,37 @@ export async function revokeProviderNode(
 export async function approveProviderNode(id: number): Promise<void> {
   const res = await api.post<ApiResponse<null>>(`${BASE.admin}/${id}/approve`)
   requireServerSuccess(res.data)
+}
+
+export async function getProviderEarningSummary(
+  since: number
+): Promise<ProviderEarningSummary> {
+  const res = await api.get<ApiResponse<ProviderEarningSummary>>(
+    `/api/provider/earnings/summary?since=${since}`
+  )
+  return requireServerSuccess(res.data).data
+}
+
+export async function listProviderEarnings(
+  scope: ProviderNodeScope,
+  page: number,
+  pageSize: number
+): Promise<Page<ProviderEarning>> {
+  const base =
+    scope === 'own' ? '/api/provider/earnings' : '/api/provider/admin/earnings'
+  const res = await api.get<ApiResponse<Page<ProviderEarning>>>(
+    `${base}?p=${page}&page_size=${pageSize}`
+  )
+  return requireServerSuccess(res.data).data
+}
+
+export async function listProviderEarners(
+  since: number,
+  page: number,
+  pageSize: number
+): Promise<ProviderEarnersOverview> {
+  const res = await api.get<ApiResponse<ProviderEarnersOverview>>(
+    `/api/provider/admin/earners?since=${since}&p=${page}&page_size=${pageSize}`
+  )
+  return requireServerSuccess(res.data).data
 }

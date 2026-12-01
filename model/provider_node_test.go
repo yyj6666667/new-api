@@ -48,16 +48,16 @@ func TestProviderNodeDatabaseMatrix(t *testing.T) {
 			common.SetMainDatabaseType(common.DatabaseType(dialect))
 			initCol()
 			t.Cleanup(func() {
-				require.NoError(t, db.Migrator().DropTable(&ProviderNode{}, &Channel{}, &Ability{}, &SystemTask{}, &SystemTaskLock{}))
+				require.NoError(t, db.Migrator().DropTable(&ProviderNode{}, &ProviderEarning{}, &User{}, &Channel{}, &Ability{}, &SystemTask{}, &SystemTaskLock{}))
 				DB = previousDB
 				common.SetMainDatabaseType(previousType)
 				initCol()
 				require.NoError(t, sqlDB.Close())
 			})
-			require.NoError(t, db.Migrator().DropTable(&ProviderNode{}, &Channel{}, &Ability{}, &SystemTask{}, &SystemTaskLock{}))
+			require.NoError(t, db.Migrator().DropTable(&ProviderNode{}, &ProviderEarning{}, &User{}, &Channel{}, &Ability{}, &SystemTask{}, &SystemTaskLock{}))
 			// Migrating twice proves the schema is stable across restarts.
 			for range 2 {
-				require.NoError(t, db.AutoMigrate(&ProviderNode{}, &Channel{}, &Ability{}, &SystemTask{}, &SystemTaskLock{}))
+				require.NoError(t, db.AutoMigrate(&ProviderNode{}, &ProviderEarning{}, &User{}, &Channel{}, &Ability{}, &SystemTask{}, &SystemTaskLock{}))
 			}
 
 			var version string
@@ -84,9 +84,9 @@ func TestProviderNodeDatabaseMatrix(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, pending.Id, found.Id)
 
-			assert.ErrorIs(t, RedeemProviderNode(expired.Id, now, "k", "e", "", ""), ErrProviderNodeStateChanged)
-			require.NoError(t, RedeemProviderNode(pending.Id, now, "key-1", "engine-key", "RTX 5090", "0.1.0"))
-			assert.ErrorIs(t, RedeemProviderNode(pending.Id, now, "key-2", "other", "", ""), ErrProviderNodeStateChanged,
+			assert.ErrorIs(t, RedeemProviderNode(expired.Id, now, "k", "e", "m", 18080, "", ""), ErrProviderNodeStateChanged)
+			require.NoError(t, RedeemProviderNode(pending.Id, now, "key-1", "engine-key", "qwen3.5-35b-a3b", 18084, "RTX 5090", "0.1.0"))
+			assert.ErrorIs(t, RedeemProviderNode(pending.Id, now, "key-2", "other", "m", 18080, "", ""), ErrProviderNodeStateChanged,
 				"a token redeems exactly once")
 			_, err = GetPendingProviderNodeByToken("h1", now)
 			assert.Error(t, err, "the token hash is cleared on redemption")
@@ -96,6 +96,8 @@ func TestProviderNodeDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, ProviderNodeStatusEnrolled, node.Status)
 			assert.Equal(t, "key-1", node.HeadscaleKeyId)
 			assert.Equal(t, "engine-key", node.EngineKey)
+			assert.Equal(t, "qwen3.5-35b-a3b", node.Model)
+			assert.Equal(t, 18084, node.EnginePort)
 
 			assert.ErrorIs(t, ApproveProviderNode(node.Id), ErrProviderNodeStateChanged, "only reviewed nodes can be approved")
 
@@ -133,6 +135,64 @@ func TestProviderNodeDatabaseMatrix(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, ProviderNodeStatusActive, node.Status)
 			assert.Equal(t, channel.Id, node.ChannelId)
+
+			// Settlement finds the node behind the channel; other channels have none.
+			owner, err := GetProviderNodeByChannel(channel.Id)
+			require.NoError(t, err)
+			assert.Equal(t, node.Id, owner.Id)
+			assert.Equal(t, 7, owner.UserId)
+			_, err = GetProviderNodeByChannel(channel.Id + 1000)
+			assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+
+			// Ledger: one entry per request id, totals and grouping.
+			provider := &User{Username: "rigowner", Password: "x", AffCode: "aff-rigowner"}
+			require.NoError(t, db.Create(provider).Error)
+			entry := func(requestId string, userId, nodeId, quota, customerQuota int, at int64) *ProviderEarning {
+				return &ProviderEarning{RequestId: requestId, UserId: userId, NodeId: nodeId, ChannelId: channel.Id,
+					ModelName: "m", PromptTokens: 10, CompletionTokens: 5, CustomerQuota: customerQuota, Quota: quota, CreatedAt: at}
+			}
+			require.NoError(t, CreateProviderEarning(entry("req-1", provider.Id, node.Id, 70, 100, now-86400)))
+			require.NoError(t, CreateProviderEarning(entry("req-2", provider.Id, node.Id, 35, 50, now)))
+			require.NoError(t, CreateProviderEarning(entry("req-2", provider.Id, node.Id, 35, 50, now)), "a repeated request id is a no-op")
+			require.NoError(t, CreateProviderEarning(entry("req-3", provider.Id, node.Id+1, 7, 10, now)))
+			require.NoError(t, CreateProviderEarning(entry("req-4", provider.Id+1, 99, 700, 1000, now)))
+
+			all, err := SumProviderEarnings(provider.Id, 0)
+			require.NoError(t, err)
+			assert.Equal(t, ProviderEarningTotals{Quota: 112, CustomerQuota: 160, Requests: 3, Tokens: 45}, all)
+			today, err := SumProviderEarnings(provider.Id, now)
+			require.NoError(t, err)
+			assert.Equal(t, ProviderEarningTotals{Quota: 42, CustomerQuota: 60, Requests: 2, Tokens: 30}, today)
+			none, err := SumProviderEarnings(provider.Id+5, 0)
+			require.NoError(t, err)
+			assert.Equal(t, ProviderEarningTotals{}, none, "a provider without entries totals zero")
+			platform, err := SumProviderEarnings(0, 0)
+			require.NoError(t, err)
+			assert.Equal(t, int64(812), platform.Quota)
+
+			byNode, err := SumProviderEarningsByNode(provider.Id)
+			require.NoError(t, err)
+			nodeQuota := map[int]int64{}
+			for _, g := range byNode {
+				nodeQuota[g.Id] = g.Quota
+			}
+			assert.Equal(t, map[int]int64{node.Id: 105, node.Id + 1: 7}, nodeQuota)
+
+			earners, earnerCount, err := SumProviderEarningsByUser(0, 0, 10)
+			require.NoError(t, err)
+			assert.Equal(t, int64(2), earnerCount)
+			require.Len(t, earners, 2)
+			assert.Equal(t, provider.Id+1, earners[0].Id, "largest earner first")
+			assert.Equal(t, int64(112), earners[1].Quota)
+			names, err := GetProviderEarnerNames([]int{provider.Id, provider.Id + 1})
+			require.NoError(t, err)
+			assert.Equal(t, map[int]string{provider.Id: "rigowner"}, names)
+
+			entries, entryCount, err := ListProviderEarnings(provider.Id, 0, 2)
+			require.NoError(t, err)
+			assert.Equal(t, int64(3), entryCount)
+			require.Len(t, entries, 2)
+			assert.Equal(t, "req-3", entries[0].RequestId, "newest first")
 
 			require.NoError(t, RecordProviderNodeProbe(node, false, strings.Repeat("é", 200), now))
 			stored, err := GetProviderNode(node.Id)

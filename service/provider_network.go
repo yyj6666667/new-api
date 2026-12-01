@@ -24,16 +24,18 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/bytedance/gopkg/util/gopool"
 )
 
 // Provider network: individual users contribute GPU nodes that join the
-// platform's Headscale tailnet. The gateway owns every fact it routes on: it
-// matches the Headscale device to the pre-auth key it issued, probes the
-// engine itself over the tailnet, and drives the node's New API channel from
-// those probes. The agent calls the gateway once, to enroll.
+// platform's Headscale tailnet. The deployer on the node picks a catalog
+// model, serves it, and enrolls once. The gateway owns every fact it routes
+// on: it matches the Headscale device to the pre-auth key it issued, probes
+// the engine itself over the tailnet, and drives the node's New API channel
+// from those probes.
 
 const (
 	ProviderTag               = "tag:dibu-provider"
@@ -45,11 +47,21 @@ const (
 	providerProbeConcurrency  = 16
 )
 
-var (
-	headscaleClient = &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
-	// Probes go to tailnet addresses only; never through an ambient proxy.
-	providerProbeClient = &http.Client{Timeout: providerProbeTimeout, Transport: &http.Transport{Proxy: nil}}
-)
+var headscaleClient = &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
+
+// providerProbeClient reaches node engines: through the configured tailnet
+// proxy, or directly when the gateway host routes the tailnet itself. Never
+// through an ambient proxy from the environment. Probes are infrequent, so
+// connections are not kept alive and a client per probe holds nothing open.
+func providerProbeClient() *http.Client {
+	transport := &http.Transport{Proxy: nil, DisableKeepAlives: true}
+	if proxy := operation_setting.GetHeadscaleConfig().TailnetProxy; proxy != "" {
+		if u, err := url.Parse(proxy); err == nil {
+			transport.Proxy = http.ProxyURL(u)
+		}
+	}
+	return &http.Client{Timeout: providerProbeTimeout, Transport: transport}
+}
 
 // ---- tokens ----
 
@@ -152,11 +164,12 @@ func deleteHeadscaleNode(ctx context.Context, id string) error {
 
 // ---- enrollment ----
 
+// ProviderEngineProfile is what the deployer's engine must serve: the model
+// under this exact name, on this port, accepting this bearer key.
 type ProviderEngineProfile struct {
-	Model string   `json:"model"`
-	Port  int      `json:"port"`
-	Args  []string `json:"args"`
-	Key   string   `json:"key"`
+	Model string `json:"model"`
+	Port  int    `json:"port"`
+	Key   string `json:"key"`
 }
 
 type ProviderEnrollment struct {
@@ -167,14 +180,35 @@ type ProviderEnrollment struct {
 	Engine      ProviderEngineProfile `json:"engine"`
 }
 
-var ErrProviderEnrollInvalid = errors.New("invalid or expired enrollment token")
+type ProviderEnrollRequest struct {
+	Token        string `json:"token"`
+	Model        string `json:"model"`
+	Port         int    `json:"port"`
+	Gpu          string `json:"gpu"`
+	AgentVersion string `json:"agent_version"`
+}
 
-// EnrollProviderNode redeems a one-time enrollment token. The Headscale key is
-// issued before the token is consumed; if redemption then loses a race, the
-// key is expired again so it can never join.
-func EnrollProviderNode(ctx context.Context, token, gpu, agentVersion string) (*ProviderEnrollment, error) {
+var (
+	ErrProviderEnrollInvalid = errors.New("invalid or expired enrollment token")
+	ErrProviderEnrollModel   = errors.New("model is not in the platform catalog")
+	ErrProviderEnrollPort    = errors.New("port is outside the allowed engine port range")
+)
+
+// EnrollProviderNode redeems a one-time enrollment token. The declared model
+// and port are checked before the token is touched, so a deployer can fix
+// them and retry. The Headscale key is issued before the token is consumed;
+// if redemption then loses a race, the key is expired again so it can never
+// join.
+func EnrollProviderNode(ctx context.Context, req ProviderEnrollRequest) (*ProviderEnrollment, error) {
+	setting := operation_setting.GetProviderSetting()
+	if _, ok := operation_setting.FindProviderModel(req.Model); !ok {
+		return nil, ErrProviderEnrollModel
+	}
+	if req.Port < setting.EnginePortMin || req.Port > setting.EnginePortMax {
+		return nil, ErrProviderEnrollPort
+	}
 	now := common.GetTimestamp()
-	node, err := model.GetPendingProviderNodeByToken(HashProviderToken(token), now)
+	node, err := model.GetPendingProviderNodeByToken(HashProviderToken(req.Token), now)
 	if err != nil {
 		return nil, ErrProviderEnrollInvalid
 	}
@@ -186,7 +220,8 @@ func EnrollProviderNode(ctx context.Context, token, gpu, agentVersion string) (*
 	if err != nil {
 		return nil, err
 	}
-	if err := model.RedeemProviderNode(node.Id, now, key.Id, engineKey, clampProviderText(gpu, 255), clampProviderText(agentVersion, 32)); err != nil {
+	if err := model.RedeemProviderNode(node.Id, now, key.Id, engineKey, req.Model, req.Port,
+		clampProviderText(req.Gpu, 255), clampProviderText(req.AgentVersion, 32)); err != nil {
 		if expErr := expireProviderAuthKey(ctx, key.Id); expErr != nil {
 			common.SysError(common.LogText("provider node %d: failed to expire unused pre-auth key: %v", node.Id, expErr))
 		}
@@ -195,18 +230,12 @@ func EnrollProviderNode(ctx context.Context, token, gpu, agentVersion string) (*
 		}
 		return nil, err
 	}
-	setting := operation_setting.GetProviderSetting()
 	return &ProviderEnrollment{
 		NodeId:      node.Id,
 		Hostname:    ProviderNodeHostname(node.Id),
 		LoginServer: operation_setting.GetHeadscaleConfig().LoginServer,
 		AuthKey:     key.Key,
-		Engine: ProviderEngineProfile{
-			Model: setting.Model,
-			Port:  setting.EnginePort,
-			Args:  setting.EngineArgs,
-			Key:   engineKey,
-		},
+		Engine:      ProviderEngineProfile{Model: req.Model, Port: req.Port, Key: engineKey},
 	}, nil
 }
 
@@ -361,7 +390,7 @@ func sweepProviderNode(ctx context.Context, node *model.ProviderNode, byKey, byI
 	now := common.GetTimestamp()
 	probeErr := errors.New("node has not joined the tailnet")
 	if ip != "" {
-		probeErr = probeProviderEngine(ctx, ip, node.EngineKey)
+		probeErr = probeProviderEngine(ctx, node, ip)
 	}
 	errText := ""
 	if probeErr != nil {
@@ -414,7 +443,7 @@ func updateProviderNodeOnline(node *model.ProviderNode) {
 
 func promoteProviderNode(ctx context.Context, node *model.ProviderNode) {
 	setting := operation_setting.GetProviderSetting()
-	baseURL := "http://" + net.JoinHostPort(node.TailnetIp, strconv.Itoa(setting.EnginePort))
+	baseURL := "http://" + net.JoinHostPort(node.TailnetIp, strconv.Itoa(node.EnginePort))
 	tag := "dibu-provider"
 	priority := int64(0)
 	weight := uint(1)
@@ -427,16 +456,18 @@ func promoteProviderNode(ctx context.Context, node *model.ProviderNode) {
 		Weight:      &weight,
 		CreatedTime: common.GetTimestamp(),
 		BaseURL:     &baseURL,
-		Models:      setting.Model,
+		Models:      node.Model,
 		Group:       setting.ChannelGroup,
 		Priority:    &priority,
 		Tag:         &tag,
 		Remark:      &remark,
 	}
-	if setting.ParamOverride != "" {
-		override := setting.ParamOverride
+	if entry, ok := operation_setting.FindProviderModel(node.Model); ok && entry.ParamOverride != "" {
+		override := entry.ParamOverride
 		channel.ParamOverride = &override
 	}
+	// The channel reaches the node the same way the probes do.
+	channel.SetSetting(dto.ChannelSettings{Proxy: operation_setting.GetHeadscaleConfig().TailnetProxy})
 	if err := model.PromoteProviderNodeToReview(node, channel); err != nil {
 		logger.LogWarn(ctx, common.LogText("provider node %d: create channel: %v", node.Id, err))
 		return
@@ -445,12 +476,12 @@ func promoteProviderNode(ctx context.Context, node *model.ProviderNode) {
 	updateProviderNodeOnline(node)
 }
 
-// probeProviderEngine checks that the engine is ready and serving the
-// platform model with the key issued to this node. An engine can list its
-// model while weights are still loading, so /health must also report ready.
-func probeProviderEngine(ctx context.Context, ip, engineKey string) error {
-	setting := operation_setting.GetProviderSetting()
-	base := "http://" + net.JoinHostPort(ip, strconv.Itoa(setting.EnginePort))
+// probeProviderEngine checks that the engine is ready and serving the model
+// the node declared, with the key issued to it. An engine can list its model
+// while weights are still loading, so /health must also report ready.
+func probeProviderEngine(ctx context.Context, node *model.ProviderNode, ip string) error {
+	base := "http://" + net.JoinHostPort(ip, strconv.Itoa(node.EnginePort))
+	engineKey := node.EngineKey
 	var health struct {
 		Status string `json:"status"`
 	}
@@ -469,11 +500,11 @@ func probeProviderEngine(ctx context.Context, ip, engineKey string) error {
 		return err
 	}
 	for _, m := range models.Data {
-		if m.Id == setting.Model {
+		if m.Id == node.Model {
 			return nil
 		}
 	}
-	return fmt.Errorf("engine does not serve %s", setting.Model)
+	return fmt.Errorf("engine does not serve %s", node.Model)
 }
 
 // getProviderEngineJSON GETs a JSON document from a node's engine. A body
@@ -484,7 +515,7 @@ func getProviderEngineJSON(ctx context.Context, url, engineKey string, out any) 
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+engineKey)
-	resp, err := providerProbeClient.Do(req)
+	resp, err := providerProbeClient().Do(req)
 	if err != nil {
 		return fmt.Errorf("engine unreachable: %w", err)
 	}
