@@ -55,8 +55,16 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/oauth/wechat/bind":         accessTokenScopeRule("account_security:write"),
 	"POST /api/oauth/telegram/bind/start": accessTokenSessionRule,
 	"GET /api/oauth/:provider":            accessTokenSessionRule,
-	"GET /api/verify/methods":             accessTokenAnyRule,
-	"POST /api/verify":                    accessTokenAnyRule,
+
+	// Provider network: browser sessions only.
+	"GET /api/provider/nodes":                    accessTokenSessionRule,
+	"POST /api/provider/nodes":                   accessTokenSessionRule,
+	"DELETE /api/provider/nodes/:id":             accessTokenSessionRule,
+	"GET /api/provider/admin/nodes":              accessTokenSessionRule,
+	"POST /api/provider/admin/nodes/:id/approve": accessTokenSessionRule,
+	"POST /api/provider/admin/nodes/:id/revoke":  accessTokenSessionRule,
+	"GET /api/verify/methods":                    accessTokenAnyRule,
+	"POST /api/verify":                           accessTokenAnyRule,
 
 	// router/api-router.go: /api/user (self)
 	"GET /api/user/sessions":                       accessTokenSessionRule,
