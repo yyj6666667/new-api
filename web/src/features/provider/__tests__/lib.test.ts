@@ -30,7 +30,7 @@ const node: ProviderNode = {
   enrolled_at: 0,
   tailnet_ip: '',
   channel_id: 0,
-  model: '',
+  models: '',
   engine_port: 0,
   gpu: '',
   agent_version: '',
@@ -59,9 +59,9 @@ describe('getProviderNodeState', () => {
 })
 
 describe('buildJoinCommand', () => {
-  test('includes the server, token, model and port for the connector', () => {
-    expect(buildJoinCommand('https://gw.example', 'dpe_x', 'qwen', 18080)).toBe(
-      'dibu-provider join \\\n  --server https://gw.example \\\n  --token dpe_x \\\n  --model qwen \\\n  --port 18080'
+  test('includes the server, token and port but no model for the connector', () => {
+    expect(buildJoinCommand('https://gw.example', 'dpe_x', 18080)).toBe(
+      'dibu-provider join \\\n  --server https://gw.example \\\n  --token dpe_x \\\n  --port 18080'
     )
   })
 })

@@ -7787,6 +7787,7 @@
     "The enrollment token expired before it was used. Remove this node and add a new one.": "The enrollment token expired before it was used. Remove this node and add a new one.",
     "Your machine serves a platform model and connects to the gateway on its own; it needs no public IP. A node serves customers after an administrator approves it, and you earn {{share}} of what customers pay for its requests.": "Your machine serves a platform model and connects to the gateway on its own; it needs no public IP. A node serves customers after an administrator approves it, and you earn {{share}} of what customers pay for its requests.",
     "Your share": "Your share",
-    "Supply": "Supply"
+    "Supply": "Supply",
+    "Estimated usage": "Estimated usage"
   }
 }

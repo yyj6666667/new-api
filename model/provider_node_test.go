@@ -78,34 +78,45 @@ func TestProviderNodeDatabaseMatrix(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, int64(1), live, "an expired pending node does not count toward the limit")
 
-			_, err = GetPendingProviderNodeByToken("h2", now)
-			assert.Error(t, err, "expired token is not found")
-			found, err := GetPendingProviderNodeByToken("h1", now)
+			found, err := GetProviderNodeByTokenHash("h1")
 			require.NoError(t, err)
 			assert.Equal(t, pending.Id, found.Id)
+			stale := *found
 
-			assert.ErrorIs(t, RedeemProviderNode(expired.Id, now, "k", "e", "m", 18080, "", ""), ErrProviderNodeStateChanged)
-			require.NoError(t, RedeemProviderNode(pending.Id, now, "key-1", "engine-key", "qwen3.5-35b-a3b", 18084, "RTX 5090", "0.1.0"))
-			assert.ErrorIs(t, RedeemProviderNode(pending.Id, now, "key-2", "other", "m", 18080, "", ""), ErrProviderNodeStateChanged,
-				"a token redeems exactly once")
-			_, err = GetPendingProviderNodeByToken("h1", now)
-			assert.Error(t, err, "the token hash is cleared on redemption")
-
-			node, err := GetProviderNode(pending.Id)
+			// A token can be redeemed again until a device joins; each
+			// redemption must replace the key it read, so concurrent ones
+			// cannot both win, and an expired token never redeems.
+			staleExpired, err := GetProviderNodeByTokenHash("h2")
+			require.NoError(t, err)
+			assert.ErrorIs(t, RedeemProviderNode(staleExpired, now, "k", "e", "eh", 18080, "", ""), ErrProviderNodeStateChanged)
+			require.NoError(t, RedeemProviderNode(found, now, "key-1", "node-key", "node-key-hash", 18084, "RTX 5090", "0.1.0"))
+			assert.ErrorIs(t, RedeemProviderNode(&stale, now, "key-x", "other", "oh", 18084, "", ""), ErrProviderNodeStateChanged,
+				"a redemption that read an outdated key loses")
+			node, err := GetProviderNodeByTokenHash("h1")
+			require.NoError(t, err, "the token hash is kept so a replay can report token_used")
+			require.NoError(t, RedeemProviderNode(node, now, "key-2", "node-key", "node-key-hash", 18085, "RTX 5090", "0.1.0"))
+			node, err = GetProviderNodeByKeyHash("node-key-hash")
 			require.NoError(t, err)
 			assert.Equal(t, ProviderNodeStatusEnrolled, node.Status)
-			assert.Equal(t, "key-1", node.HeadscaleKeyId)
-			assert.Equal(t, "engine-key", node.EngineKey)
-			assert.Equal(t, "qwen3.5-35b-a3b", node.Model)
-			assert.Equal(t, 18084, node.EnginePort)
+			assert.Equal(t, "key-2", node.HeadscaleKeyId)
+			assert.Equal(t, "node-key", node.EngineKey)
+			assert.Equal(t, 18085, node.EnginePort, "the last redemption's endpoint wins")
+			assert.Equal(t, now, node.EnrolledAt)
 
 			assert.ErrorIs(t, ApproveProviderNode(node.Id), ErrProviderNodeStateChanged, "only reviewed nodes can be approved")
 
-			require.NoError(t, SetProviderNodeTailnet(node.Id, "11", "100.64.0.9"))
-			baseURL := "http://100.64.0.9:18084"
-			channel := &Channel{Type: 1, Key: "engine-key", Status: common.ChannelStatusManuallyDisabled,
-				Name: "provider-1", BaseURL: &baseURL, Models: "m", Group: "default"}
+			require.NoError(t, SetProviderNodeTailnet(node, "11", "100.64.0.9", "http://100.64.0.9:18085"))
+			node.HeadscaleNodeId, node.TailnetIp = "11", "100.64.0.9"
+			joined := *node
+			assert.ErrorIs(t, RedeemProviderNode(&joined, now, "key-3", "node-key", "node-key-hash", 18085, "", ""), ErrProviderNodeStateChanged,
+				"no redemption once a device is matched")
+			require.NoError(t, SetProviderNodeModels(node, []string{"m"}, ""))
+			node.Models = "m"
+			baseURL := "http://100.64.0.9:18085"
+			channel := &Channel{Type: 1, Key: "node-key", Status: common.ChannelStatusManuallyDisabled,
+				Name: "provider-1", BaseURL: &baseURL, Models: node.Models, Group: "default"}
 			require.NoError(t, PromoteProviderNodeToReview(node, channel))
+			node.ChannelId = channel.Id
 			assert.ErrorIs(t, PromoteProviderNodeToReview(node, &Channel{Type: 1, Key: "x", Models: "m", Group: "default"}),
 				ErrProviderNodeStateChanged, "a second promotion rolls back its channel")
 			var channelCount int64
@@ -130,11 +141,28 @@ func TestProviderNodeDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Model(&Ability{}).Where("channel_id = ? AND enabled = ?", channel.Id, true).Count(&enabledAbilities).Error)
 			assert.Equal(t, int64(0), enabledAbilities)
 
+			// The channel follows a new tailnet address and the served models.
+			require.NoError(t, SetProviderNodeTailnet(node, "11", "100.64.0.10", "http://100.64.0.10:18085"))
+			require.NoError(t, SetProviderNodeModels(node, []string{"m", "m2"}, `{"temperature":0}`))
+			var stored Channel
+			require.NoError(t, db.First(&stored, "id = ?", channel.Id).Error)
+			assert.Equal(t, "http://100.64.0.10:18085", *stored.BaseURL)
+			assert.Equal(t, "m,m2", stored.Models)
+			assert.Equal(t, `{"temperature":0}`, *stored.ParamOverride)
+			require.NoError(t, db.Model(&Ability{}).Where("channel_id = ?", channel.Id).Count(&abilityCount).Error)
+			assert.Equal(t, int64(2), abilityCount, "one ability per served model")
+
+			// Approval switches node and channel together: an offline node's
+			// channel becomes automatically disabled, its abilities stay off.
+			require.NoError(t, db.Model(&Channel{}).Where("id = ?", channel.Id).Update("status", common.ChannelStatusManuallyDisabled).Error)
 			require.NoError(t, ApproveProviderNode(node.Id))
 			node, err = GetProviderNode(node.Id)
 			require.NoError(t, err)
 			assert.Equal(t, ProviderNodeStatusActive, node.Status)
 			assert.Equal(t, channel.Id, node.ChannelId)
+			status, err := GetProviderChannelStatus(channel.Id)
+			require.NoError(t, err)
+			assert.Equal(t, common.ChannelStatusAutoDisabled, status)
 
 			// Settlement finds the node behind the channel; other channels have none.
 			owner, err := GetProviderNodeByChannel(channel.Id)
@@ -194,29 +222,41 @@ func TestProviderNodeDatabaseMatrix(t *testing.T) {
 			require.Len(t, entries, 2)
 			assert.Equal(t, "req-3", entries[0].RequestId, "newest first")
 
-			require.NoError(t, RecordProviderNodeProbe(node, false, strings.Repeat("é", 200), now))
-			stored, err := GetProviderNode(node.Id)
+			require.NoError(t, RecordProviderNodeProbe(node, false, false, strings.Repeat("é", 200), 3, now))
+			probed, err := GetProviderNode(node.Id)
 			require.NoError(t, err)
-			assert.Equal(t, 1, stored.ProbeFailures)
-			assert.LessOrEqual(t, len(stored.LastError), 255)
-			assert.True(t, strings.HasPrefix(stored.LastError, "é"), "error text is clamped without splitting UTF-8")
+			assert.Equal(t, 1, probed.ProbeFailures, "an unreachable node counts one failure")
+			assert.LessOrEqual(t, len(probed.LastError), 255)
+			assert.True(t, strings.HasPrefix(probed.LastError, "é"), "error text is clamped without splitting UTF-8")
+			require.NoError(t, RecordProviderNodeProbe(node, false, true, "engine not ready: draining", 3, now))
+			probed, err = GetProviderNode(node.Id)
+			require.NoError(t, err)
+			assert.Equal(t, 3, probed.ProbeFailures, "an explicit not-ready answer is enough to go offline")
 
 			sweep, err := ListSweepProviderNodes()
 			require.NoError(t, err)
 			require.Len(t, sweep, 1, "pending nodes are not swept")
 			assert.Equal(t, node.Id, sweep[0].Id)
 
-			require.NoError(t, RevokeProviderNode(node.Id))
-			assert.ErrorIs(t, RevokeProviderNode(node.Id), ErrProviderNodeStateChanged, "revocation is terminal")
+			// Revocation is atomic: node revoked, token cleared, channel off by hand.
+			require.NoError(t, db.Model(&Channel{}).Where("id = ?", channel.Id).Update("status", common.ChannelStatusEnabled).Error)
+			require.NoError(t, RevokeProviderNode(node))
+			assert.ErrorIs(t, RevokeProviderNode(node), ErrProviderNodeStateChanged, "revocation is terminal")
+			status, err = GetProviderChannelStatus(channel.Id)
+			require.NoError(t, err)
+			assert.Equal(t, common.ChannelStatusManuallyDisabled, status)
+			require.NoError(t, db.Model(&Ability{}).Where("channel_id = ? AND enabled = ?", channel.Id, true).Count(&enabledAbilities).Error)
+			assert.Equal(t, int64(0), enabledAbilities)
+			_, err = GetProviderNodeByTokenHash("h1")
+			assert.ErrorIs(t, err, gorm.ErrRecordNotFound, "a revoked node's token is gone")
+			removed, err := GetProviderNodeByKeyHash("node-key-hash")
+			require.NoError(t, err, "the node_key still finds the node to report removed")
+			assert.Equal(t, ProviderNodeStatusRevoked, removed.Status)
 			sweep, err = ListSweepProviderNodes()
 			require.NoError(t, err)
-			require.Len(t, sweep, 1, "a revoked node is swept until its device is deleted")
-			require.NoError(t, ClearProviderNodeHeadscale(node.Id))
-			sweep, err = ListSweepProviderNodes()
-			require.NoError(t, err)
-			assert.Empty(t, sweep)
+			assert.Empty(t, sweep, "revoked nodes are not swept; their devices are orphans")
 
-			require.NoError(t, RevokeProviderNode(expired.Id), "an expired pending node can still be removed")
+			require.NoError(t, RevokeProviderNode(expired), "an expired pending node can still be removed")
 			live, err = CountLiveProviderNodes(7, now)
 			require.NoError(t, err)
 			assert.Equal(t, int64(0), live)

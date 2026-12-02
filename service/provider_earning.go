@@ -2,8 +2,10 @@ package service
 
 import (
 	"errors"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -15,9 +17,15 @@ import (
 // RecordProviderEarning credits the provider whose node served a settled
 // request with their share of what the customer was charged. It runs after
 // settlement and the consume log, never changes the customer's charge, and
-// only logs on failure. Requests on other channels are ignored.
-func RecordProviderEarning(c *gin.Context, channelId int, modelName string, promptTokens, completionTokens, customerQuota int) {
+// only logs on failure. Requests on other channels are ignored; estimated
+// marks a charge based on the gateway's own token estimate because the node
+// returned no usage.
+func RecordProviderEarning(c *gin.Context, channelId int, modelName string, promptTokens, completionTokens, customerQuota int, estimated bool) {
 	if channelId <= 0 || customerQuota <= 0 {
+		return
+	}
+	// Only provider channels carry this name prefix; skip the lookup for all others.
+	if !strings.HasPrefix(common.GetContextKeyString(c, constant.ContextKeyChannelName), ProviderChannelNamePrefix) {
 		return
 	}
 	node, err := model.GetProviderNodeByChannel(channelId)
@@ -49,6 +57,7 @@ func RecordProviderEarning(c *gin.Context, channelId int, modelName string, prom
 		CompletionTokens: completionTokens,
 		CustomerQuota:    customerQuota,
 		Quota:            earned,
+		Estimated:        estimated,
 		CreatedAt:        common.GetTimestamp(),
 	})
 	if err != nil {

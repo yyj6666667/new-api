@@ -7787,6 +7787,7 @@
     "The enrollment token expired before it was used. Remove this node and add a new one.": "接入令牌在使用前已过期。请移除这个节点，再重新添加。",
     "Your machine serves a platform model and connects to the gateway on its own; it needs no public IP. A node serves customers after an administrator approves it, and you earn {{share}} of what customers pay for its requests.": "你的机器运行平台指定的模型，并自行连接网关，无需公网 IP。节点经管理员批准后开始为客户服务，你获得客户为这些请求所付费用的 {{share}}。",
     "Your share": "你的分成",
-    "Supply": "供给"
+    "Supply": "供给",
+    "Estimated usage": "用量为估算"
   }
 }

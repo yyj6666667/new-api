@@ -74,12 +74,7 @@ export function AddNodeDialog({
   const portMin = overview?.engine_port_min ?? 0
   const portMax = overview?.engine_port_max ?? 0
   const command = created
-    ? buildJoinCommand(
-        window.location.origin,
-        created.enroll_token,
-        models[0]?.name ?? '<model>',
-        portMin
-      )
+    ? buildJoinCommand(window.location.origin, created.enroll_token, portMin)
     : ''
 
   return (

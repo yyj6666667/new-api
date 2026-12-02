@@ -133,7 +133,9 @@ export function ProviderNodeTable({
       header: t('Machine'),
       cell: (node) => (
         <div className='text-xs'>
-          <div className='font-medium'>{node.model || '-'}</div>
+          <div className='font-medium'>
+            {node.models ? node.models.split(',').join(', ') : '-'}
+          </div>
           <div>{node.gpu || '-'}</div>
           {node.last_error && node.status !== PROVIDER_NODE_STATUS.REVOKED ? (
             <div

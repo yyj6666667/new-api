@@ -7787,6 +7787,7 @@
     "The enrollment token expired before it was used. Remove this node and add a new one.": "Срок действия токена регистрации истёк до использования. Удалите этот узел и добавьте новый.",
     "Your machine serves a platform model and connects to the gateway on its own; it needs no public IP. A node serves customers after an administrator approves it, and you earn {{share}} of what customers pay for its requests.": "Ваша машина обслуживает модель платформы и сама подключается к шлюзу; публичный IP не нужен. Узел начинает обслуживать клиентов после одобрения администратором, а вы получаете {{share}} от того, что клиенты платят за его запросы.",
     "Your share": "Ваша доля",
-    "Supply": "Поставка"
+    "Supply": "Поставка",
+    "Estimated usage": "Оценочный расход"
   }
 }

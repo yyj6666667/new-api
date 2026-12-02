@@ -11,11 +11,11 @@ func registerProviderRoutes(apiRouter *gin.RouterGroup) {
 	providerRoute := apiRouter.Group("/provider")
 	providerRoute.Use(middleware.DisableCache())
 
-	// Deployer API: the catalog is public, enrollment takes the one-time
-	// token, and status takes the node's engine key.
+	// Deployer API: the catalog is public, enrollment takes the enrollment
+	// token, and /me takes the node_key.
 	providerRoute.GET("/agent/models", controller.GetProviderCatalog)
 	providerRoute.POST("/agent/enroll", middleware.CriticalRateLimit(), controller.EnrollProviderNode)
-	providerRoute.GET("/agent/status", controller.GetProviderAgentStatus)
+	providerRoute.GET("/agent/me", controller.GetProviderAgentMe)
 
 	ownRoute := providerRoute.Group("/nodes", middleware.UserAuth())
 	ownRoute.GET("", controller.GetOwnProviderNodes)

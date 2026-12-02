@@ -7787,6 +7787,7 @@
     "The enrollment token expired before it was used. Remove this node and add a new one.": "登録トークンは使用される前に期限切れになりました。このノードを削除して、新しく追加してください。",
     "Your machine serves a platform model and connects to the gateway on its own; it needs no public IP. A node serves customers after an administrator approves it, and you earn {{share}} of what customers pay for its requests.": "お使いのマシンはプラットフォームのモデルを提供し、自らゲートウェイに接続します。パブリック IP は不要です。ノードは管理者の承認後に顧客へのサービスを開始し、そのリクエストに対して顧客が支払う金額の {{share}} があなたの収益になります。",
     "Your share": "あなたの取り分",
-    "Supply": "供給"
+    "Supply": "供給",
+    "Estimated usage": "推定使用量"
   }
 }

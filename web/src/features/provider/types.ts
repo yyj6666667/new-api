@@ -33,7 +33,8 @@ export interface ProviderNode {
   enrolled_at: number
   tailnet_ip: string
   channel_id: number
-  model: string
+  // Comma-separated catalog models the gateway last found on the engine.
+  models: string
   engine_port: number
   gpu: string
   agent_version: string
@@ -97,6 +98,8 @@ export interface ProviderEarning {
   completion_tokens: number
   customer_quota: number
   quota: number
+  // The node returned no usage; the charge used the gateway's estimate.
+  estimated: boolean
   created_at: number
 }
 

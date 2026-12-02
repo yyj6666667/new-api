@@ -25,6 +25,7 @@ import {
   type StaticDataTableColumn,
 } from '@/components/data-table'
 import { EmptyState } from '@/components/empty-state'
+import { StatusBadge } from '@/components/status-badge'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatLogQuota, formatNumber, formatTimestamp } from '@/lib/format'
 
@@ -81,7 +82,14 @@ export function EarningTable(props: { scope: ProviderNodeScope }) {
     {
       id: 'customer',
       header: t('Customer paid'),
-      cell: (entry) => formatLogQuota(entry.customer_quota),
+      cell: (entry) => (
+        <div className='space-y-1'>
+          <div>{formatLogQuota(entry.customer_quota)}</div>
+          {entry.estimated ? (
+            <StatusBadge label={t('Estimated usage')} variant='warning' />
+          ) : null}
+        </div>
+      ),
     },
     {
       id: 'earned',

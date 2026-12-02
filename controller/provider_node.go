@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"crypto/subtle"
 	"errors"
 	"net/http"
 	"strconv"
@@ -61,8 +60,8 @@ type createProviderNodeRequest struct {
 	Name string `json:"name"`
 }
 
-// CreateOwnProviderNode creates a pending node and returns its one-time
-// enrollment token. Only the token's hash is stored; it is shown once.
+// CreateOwnProviderNode creates a pending node and returns its enrollment
+// token. Only the token's hash is stored; it is shown once.
 func CreateOwnProviderNode(c *gin.Context) {
 	if !operation_setting.ProviderNetworkReady() {
 		common.ApiErrorT(c, "Provider network is not enabled")
@@ -142,7 +141,7 @@ func revokeProviderNode(c *gin.Context, node *model.ProviderNode) {
 // ApproveProviderNode lets an administrator put a reviewed node into service.
 func ApproveProviderNode(c *gin.Context) {
 	id, _ := strconv.Atoi(c.Param("id"))
-	if err := service.ApproveProviderNode(id); err != nil {
+	if err := model.ApproveProviderNode(id); err != nil {
 		providerStateError(c, err)
 		return
 	}
@@ -158,11 +157,20 @@ func providerStateError(c *gin.Context, err error) {
 	common.ApiError(c, err)
 }
 
-// The deployer API below is not a web console API: it answers with plain
-// HTTP status codes and English messages for machines.
+// ---- deployer API ----
+//
+// Not a web console API: it answers machines with HTTP status codes and
+// {"success": false, "error": {"code", "message"}}; see
+// docs/provider-deployer-api.md in DibuTokens.
 
-func providerAgentError(c *gin.Context, status int, message string) {
-	c.JSON(status, gin.H{"success": false, "message": message})
+func providerAgentError(c *gin.Context, status int, code, message string) {
+	c.JSON(status, gin.H{"success": false, "error": gin.H{"code": code, "message": message}})
+}
+
+// providerBearer returns the bearer credential of the request, if any.
+func providerBearer(c *gin.Context) string {
+	credential, _ := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer ")
+	return strings.TrimSpace(credential)
 }
 
 type providerCatalogModel struct {
@@ -192,76 +200,71 @@ func GetProviderCatalog(c *gin.Context) {
 	}})
 }
 
-// EnrollProviderNode is called once by the deployer: it trades a one-time
-// enrollment token, plus the model and port it serves, for tailnet
-// credentials and the engine key.
+// EnrollProviderNode trades the enrollment token (Authorization: Bearer) and
+// the declared endpoint for the node_key and the tailnet bootstrap. Checks
+// run from cheapest to the one that touches the token, so request mistakes
+// never use it up.
 func EnrollProviderNode(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	if !operation_setting.ProviderNetworkReady() {
-		providerAgentError(c, http.StatusServiceUnavailable, "provider network is not enabled")
+		providerAgentError(c, http.StatusServiceUnavailable, "service_unavailable", "provider network is not enabled")
+		return
+	}
+	token := providerBearer(c)
+	if !strings.HasPrefix(token, providerEnrollTokenPrefix) {
+		providerAgentError(c, http.StatusUnauthorized, "invalid_credential", service.ErrProviderEnrollInvalid.Error())
 		return
 	}
 	var req service.ProviderEnrollRequest
-	if err := common.DecodeJson(c.Request.Body, &req); err != nil || !strings.HasPrefix(req.Token, providerEnrollTokenPrefix) {
-		providerAgentError(c, http.StatusUnauthorized, service.ErrProviderEnrollInvalid.Error())
+	if err := common.DecodeJson(c.Request.Body, &req); err != nil || req.Endpoint == nil {
+		providerAgentError(c, http.StatusBadRequest, "invalid_request", "a JSON body with an endpoint object is required")
 		return
 	}
-	enrollment, err := service.EnrollProviderNode(c.Request.Context(), req)
-	switch {
-	case errors.Is(err, service.ErrProviderEnrollModel), errors.Is(err, service.ErrProviderEnrollPort):
-		providerAgentError(c, http.StatusBadRequest, err.Error())
+	if err := service.ValidateProviderEndpoint(req.Endpoint); err != nil {
+		providerAgentError(c, http.StatusUnprocessableEntity, "invalid_endpoint", err.Error())
 		return
+	}
+	enrollment, err := service.EnrollProviderNode(c.Request.Context(), token, req)
+	switch {
 	case errors.Is(err, service.ErrProviderEnrollInvalid):
-		providerAgentError(c, http.StatusUnauthorized, err.Error())
+		providerAgentError(c, http.StatusUnauthorized, "invalid_credential", err.Error())
+		return
+	case errors.Is(err, service.ErrProviderEnrollUsed):
+		providerAgentError(c, http.StatusUnauthorized, "token_used", err.Error())
 		return
 	case err != nil:
 		common.SysError(common.LogText("provider enrollment failed: %v", err))
-		providerAgentError(c, http.StatusBadGateway, "enrollment failed, retry later")
+		providerAgentError(c, http.StatusBadGateway, "bootstrap_unavailable", "enrollment failed, retry later with the same token")
 		return
 	}
 	common.SysLog(common.LogText("provider node %d enrolled", enrollment.NodeId))
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": enrollment})
 }
 
-// providerAgentState names a node's stage for deployers.
-func providerAgentState(node *model.ProviderNode) string {
-	switch node.Status {
-	case model.ProviderNodeStatusPending:
-		return "pending"
-	case model.ProviderNodeStatusEnrolled:
-		return "connecting"
-	case model.ProviderNodeStatusReview:
-		return "review"
-	case model.ProviderNodeStatusActive:
-		if node.Online {
-			return "online"
-		}
-		return "offline"
-	default:
-		return "removed"
-	}
-}
-
-// GetProviderAgentStatus lets a deployer read its node's state with the
-// engine key it was issued. It is read-only: the gateway decides the state
-// from its own probes, never from what a deployer reports.
-func GetProviderAgentStatus(c *gin.Context) {
-	key, ok := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer ")
-	id, _ := strconv.Atoi(c.Query("node_id"))
-	if !ok || key == "" || id <= 0 {
-		providerAgentError(c, http.StatusUnauthorized, "node_id and engine key required")
+// GetProviderAgentMe lets a deployer read its node's state with its node_key.
+// It is read-only: the gateway decides the state from its own probes, never
+// from what a deployer reports. A removed node keeps answering "removed".
+func GetProviderAgentMe(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	key := providerBearer(c)
+	if key == "" {
+		providerAgentError(c, http.StatusUnauthorized, "invalid_credential", "node_key required")
 		return
 	}
-	node, err := model.GetProviderNode(id)
-	// Compare in constant time; an unknown id and a wrong key look the same.
-	if err != nil || node.EngineKey == "" || subtle.ConstantTimeCompare([]byte(node.EngineKey), []byte(key)) != 1 {
-		providerAgentError(c, http.StatusUnauthorized, "unknown node or wrong engine key")
+	node, err := model.GetProviderNodeByKeyHash(service.HashProviderToken(key))
+	if err != nil {
+		providerAgentError(c, http.StatusUnauthorized, "invalid_credential", "unknown node_key")
 		return
+	}
+	models := []string{}
+	if node.Models != "" {
+		models = strings.Split(node.Models, ",")
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{
 		"node_id":    node.Id,
-		"state":      providerAgentState(node),
-		"model":      node.Model,
-		"port":       node.EnginePort,
+		"state":      service.ProviderAgentState(node),
+		"endpoint":   service.ProviderEndpoint{Type: service.ProviderEndpointTailscale, Port: node.EnginePort},
+		"models":     models,
 		"tailnet_ip": node.TailnetIp,
 		"last_ok_at": node.LastOkAt,
 		"last_error": node.LastError,

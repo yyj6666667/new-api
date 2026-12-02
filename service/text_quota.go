@@ -463,8 +463,9 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		model.UpdateChannelUsedQuota(relayInfo.ChannelId, summary.Quota)
 	}
 
-	if err := SettleBilling(ctx, relayInfo, summary.Quota); err != nil {
-		logger.LogError(ctx, common.LogText("error settling billing: %s", err.Error()))
+	settleErr := SettleBilling(ctx, relayInfo, summary.Quota)
+	if settleErr != nil {
+		logger.LogError(ctx, common.LogText("error settling billing: %s", settleErr.Error()))
 	}
 
 	logModel := summary.ModelName
@@ -556,8 +557,11 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		Group:            relayInfo.UsingGroup,
 		Other:            other,
 	})
-	if summary.hasBillableUsage() {
-		RecordProviderEarning(ctx, relayInfo.ChannelId, logModel, summary.PromptTokens, summary.CompletionTokens, summary.Quota)
+	// A provider earns only from a charge that settled.
+	if summary.hasBillableUsage() && settleErr == nil {
+		estimated := originUsage == nil || common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens) ||
+			(originUsage.BillingUsage != nil && originUsage.BillingUsage.Estimated)
+		RecordProviderEarning(ctx, relayInfo.ChannelId, logModel, summary.PromptTokens, summary.CompletionTokens, summary.Quota, estimated)
 	}
 	relayInfo.PerformanceOutputTokens = int64(summary.CompletionTokens)
 }

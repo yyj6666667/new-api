@@ -82,18 +82,17 @@ export function getProviderNodeState(
   }
 }
 
-// The reference connector command; deployers may call the API directly.
+// The reference connector command; deployers may call the API directly. The
+// gateway reads the served models from the engine, so none is declared.
 export function buildJoinCommand(
   origin: string,
   token: string,
-  model: string,
   port: number
 ): string {
   return [
     'dibu-provider join',
     `  --server ${origin}`,
     `  --token ${token}`,
-    `  --model ${model}`,
     `  --port ${port}`,
   ].join(' \\\n')
 }

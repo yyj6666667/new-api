@@ -18,6 +18,7 @@ type ProviderEarning struct {
 	CompletionTokens int    `json:"completion_tokens"`
 	CustomerQuota    int    `json:"customer_quota"` // what the customer was charged
 	Quota            int    `json:"quota"`          // what the provider earned
+	Estimated        bool   `json:"estimated"`      // the node returned no usage; the charge used the gateway's estimate
 	CreatedAt        int64  `json:"created_at" gorm:"index:idx_provider_earning_user_time,priority:2"`
 }
 
