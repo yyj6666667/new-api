@@ -378,6 +378,7 @@ func migrateDB() error {
 		&UserAccessToken{},
 		&ProviderNode{},
 		&ProviderEarning{},
+		&ProviderRelayReceipt{},
 	)
 	if err != nil {
 		return err

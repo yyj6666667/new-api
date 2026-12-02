@@ -35,7 +35,7 @@ export interface ProviderNode {
   channel_id: number
   // Comma-separated catalog models the gateway last found on the engine.
   models: string
-  engine_port: number
+  endpoint: { type: 'tailscale'; url: string } | null
   gpu: string
   agent_version: string
   online: boolean
@@ -52,8 +52,6 @@ export interface ProviderCatalogModel {
 export interface ProviderOverview {
   enabled: boolean
   models: ProviderCatalogModel[]
-  engine_port_min: number
-  engine_port_max: number
   revenue_share: number
   page: number
   page_size: number

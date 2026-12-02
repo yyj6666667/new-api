@@ -50,7 +50,7 @@ export function getProviderNodeState(
       return {
         labelKey: 'Connecting',
         descriptionKey:
-          'The machine joined. Waiting for its engine to answer over the network.',
+          'Waiting for the machine to join, publish its service address and become ready.',
         variant: 'warning',
       }
     case PROVIDER_NODE_STATUS.REVIEW:
@@ -80,21 +80,6 @@ export function getProviderNodeState(
         variant: 'neutral',
       }
   }
-}
-
-// The reference connector command; deployers may call the API directly. The
-// gateway reads the served models from the engine, so none is declared.
-export function buildJoinCommand(
-  origin: string,
-  token: string,
-  port: number
-): string {
-  return [
-    'dibu-provider join',
-    `  --server ${origin}`,
-    `  --token ${token}`,
-    `  --port ${port}`,
-  ].join(' \\\n')
 }
 
 // Start of the viewer's local day, in Unix seconds.

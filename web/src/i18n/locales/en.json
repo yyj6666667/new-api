@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Platform address": "Platform address",
+    "Copy platform address": "Copy platform address",
+    "Give the platform address and this token to the deployer on your GPU machine.": "Give the platform address and this token to the deployer on your GPU machine.",
+    "Waiting for the machine to join, publish its service address and become ready.": "Waiting for the machine to join, publish its service address and become ready.",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

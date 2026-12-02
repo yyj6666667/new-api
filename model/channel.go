@@ -25,7 +25,12 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+const ProviderRelayChannelTag = "dibu-provider"
+
 type Channel struct {
+	// Immutable after creation. A management UI tag change must never convert a
+	// coordinator-owned route back into an ordinary upstream credential.
+	ProviderNodeID     int     `json:"-" gorm:"<-:create;not null;default:0"`
 	Id                 int     `json:"id"`
 	Type               int     `json:"type" gorm:"default:0"`
 	Key                string  `json:"key" gorm:"not null"`
@@ -342,6 +347,10 @@ func (channel *Channel) SetOtherInfo(otherInfo map[string]any) {
 		return
 	}
 	channel.OtherInfo = string(otherInfoBytes)
+}
+
+func (channel *Channel) IsManagedProvider() bool {
+	return channel != nil && (channel.ProviderNodeID > 0 || channel.GetTag() == ProviderRelayChannelTag)
 }
 
 func (channel *Channel) GetTag() string {

@@ -48,6 +48,9 @@ func PreConsumeBilling(c *gin.Context, preConsumedQuota int, relayInfo *relaycom
 		}
 		return nil
 	}
+	if relayInfo != nil && relayInfo.Provider != nil {
+		return reserveProviderBilling(c, relayInfo, preConsumedQuota)
+	}
 	session, apiErr := NewBillingSession(c, relayInfo, preConsumedQuota)
 	if apiErr != nil {
 		return apiErr

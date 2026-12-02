@@ -88,27 +88,28 @@ func TestProviderNodeDatabaseMatrix(t *testing.T) {
 			// cannot both win, and an expired token never redeems.
 			staleExpired, err := GetProviderNodeByTokenHash("h2")
 			require.NoError(t, err)
-			assert.ErrorIs(t, RedeemProviderNode(staleExpired, now, "k", "e", "eh", 18080, "", ""), ErrProviderNodeStateChanged)
-			require.NoError(t, RedeemProviderNode(found, now, "key-1", "node-key", "node-key-hash", 18084, "RTX 5090", "0.1.0"))
-			assert.ErrorIs(t, RedeemProviderNode(&stale, now, "key-x", "other", "oh", 18084, "", ""), ErrProviderNodeStateChanged,
+			assert.ErrorIs(t, RedeemProviderNode(staleExpired, now, "k", "e", "eh", "", ""), ErrProviderNodeStateChanged)
+			require.NoError(t, RedeemProviderNode(found, now, "key-1", "node-key", "node-key-hash", "RTX 5090", "0.1.0"))
+			assert.ErrorIs(t, RedeemProviderNode(&stale, now, "key-x", "other", "oh", "", ""), ErrProviderNodeStateChanged,
 				"a redemption that read an outdated key loses")
 			node, err := GetProviderNodeByTokenHash("h1")
 			require.NoError(t, err, "the token hash is kept so a replay can report token_used")
-			require.NoError(t, RedeemProviderNode(node, now, "key-2", "node-key", "node-key-hash", 18085, "RTX 5090", "0.1.0"))
+			require.NoError(t, RedeemProviderNode(node, now, "key-2", "node-key", "node-key-hash", "RTX 5090", "0.1.0"))
 			node, err = GetProviderNodeByKeyHash("node-key-hash")
 			require.NoError(t, err)
 			assert.Equal(t, ProviderNodeStatusEnrolled, node.Status)
 			assert.Equal(t, "key-2", node.HeadscaleKeyId)
 			assert.Equal(t, "node-key", node.EngineKey)
-			assert.Equal(t, 18085, node.EnginePort, "the last redemption's endpoint wins")
+
+			assert.Empty(t, node.EffectiveEndpoint)
 			assert.Equal(t, now, node.EnrolledAt)
 
 			assert.ErrorIs(t, ApproveProviderNode(node.Id), ErrProviderNodeStateChanged, "only reviewed nodes can be approved")
 
-			require.NoError(t, SetProviderNodeTailnet(node, "11", "100.64.0.9", "http://100.64.0.9:18085"))
+			require.NoError(t, SetProviderNodeTailnet(node, "11", "100.64.0.9"))
 			node.HeadscaleNodeId, node.TailnetIp = "11", "100.64.0.9"
 			joined := *node
-			assert.ErrorIs(t, RedeemProviderNode(&joined, now, "key-3", "node-key", "node-key-hash", 18085, "", ""), ErrProviderNodeStateChanged,
+			assert.ErrorIs(t, RedeemProviderNode(&joined, now, "key-3", "node-key", "node-key-hash", "", ""), ErrProviderNodeStateChanged,
 				"no redemption once a device is matched")
 			require.NoError(t, SetProviderNodeModels(node, []string{"m"}, ""))
 			node.Models = "m"
@@ -141,16 +142,36 @@ func TestProviderNodeDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Model(&Ability{}).Where("channel_id = ? AND enabled = ?", channel.Id, true).Count(&enabledAbilities).Error)
 			assert.Equal(t, int64(0), enabledAbilities)
 
-			// The channel follows a new tailnet address and the served models.
-			require.NoError(t, SetProviderNodeTailnet(node, "11", "100.64.0.10", "http://100.64.0.10:18085"))
+			// Headscale observations alone must not move the channel to a new address.
+			require.NoError(t, SetProviderNodeTailnet(node, "11", "100.64.0.10"))
 			require.NoError(t, SetProviderNodeModels(node, []string{"m", "m2"}, `{"temperature":0}`))
 			var stored Channel
 			require.NoError(t, db.First(&stored, "id = ?", channel.Id).Error)
-			assert.Equal(t, "http://100.64.0.10:18085", *stored.BaseURL)
+			assert.Equal(t, baseURL, *stored.BaseURL)
 			assert.Equal(t, "m,m2", stored.Models)
 			assert.Equal(t, `{"temperature":0}`, *stored.ParamOverride)
 			require.NoError(t, db.Model(&Ability{}).Where("channel_id = ?", channel.Id).Count(&abilityCount).Error)
 			assert.Equal(t, int64(2), abilityCount, "one ability per served model")
+
+			// A replacement first empties routing and abilities. An old generation
+			// cannot publish again after the new endpoint becomes effective.
+			stalePublication := *node
+			nextURL := "http://100.64.0.10:18086"
+			require.NoError(t, StageProviderEndpoint(node, nextURL))
+			node, err = GetProviderNode(node.Id)
+			require.NoError(t, err)
+			require.Empty(t, node.Models)
+			require.Empty(t, node.EffectiveEndpoint)
+			require.Equal(t, nextURL, node.DesiredEndpoint)
+			require.NoError(t, db.Model(&Ability{}).Where("channel_id = ?", channel.Id).Count(&abilityCount).Error)
+			require.Zero(t, abilityCount)
+			require.ErrorIs(t, CommitProviderEndpoint(&stalePublication), ErrProviderNodeStateChanged)
+			require.NoError(t, CommitProviderEndpoint(node))
+			node, err = GetProviderNode(node.Id)
+			require.NoError(t, err)
+			require.Equal(t, nextURL, node.EffectiveEndpoint)
+			require.NoError(t, db.First(&stored, "id = ?", channel.Id).Error)
+			require.Equal(t, nextURL, *stored.BaseURL)
 
 			// Approval switches node and channel together: an offline node's
 			// channel becomes automatically disabled, its abilities stay off.

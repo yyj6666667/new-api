@@ -28,42 +28,68 @@ const (
 
 var ErrProviderNodeStateChanged = errors.New("provider node state changed")
 
-// ProviderNode is one GPU machine a user contributes. Everything the gateway
-// routes on (tailnet IP, health, served models) is learned by the gateway
-// itself from Headscale and its own probes; deployer-reported fields are
-// display-only.
+type ProviderEndpoint struct {
+	Type string `json:"type"`
+	URL  string `json:"url"`
+}
+
+// ProviderNode identifies a contributed machine and its verified routing state.
 type ProviderNode struct {
-	Id              int    `json:"id"`
-	UserId          int    `json:"user_id" gorm:"index"`
-	Name            string `json:"name" gorm:"type:varchar(64)"`
-	Status          int    `json:"status" gorm:"index"`
-	EnrollTokenHash string `json:"-" gorm:"type:varchar(64);index"` // kept after joining so a replay reports token_used
-	EnrollExpiresAt int64  `json:"enroll_expires_at"`
-	EnrolledAt      int64  `json:"enrolled_at"`
-	HeadscaleKeyId  string `json:"-" gorm:"type:varchar(32)"` // the pre-auth key most recently issued to this node
-	HeadscaleNodeId string `json:"-" gorm:"type:varchar(32)"` // set once the gateway matched the device that joined with it
-	TailnetIp       string `json:"tailnet_ip" gorm:"type:varchar(64)"`
-	EngineKey       string `json:"-" gorm:"type:text"`               // node_key: sent by the gateway to the node; recoverable like a channel key
-	NodeKeyHash     string `json:"-" gorm:"type:varchar(64);index"`  // sha256 of the node_key, to look the node up from /me
-	EnginePort      int    `json:"engine_port"`                      // declared tailnet port of the engine
-	Models          string `json:"models" gorm:"type:varchar(1024)"` // comma-separated catalog models the last good probe found
-	ChannelId       int    `json:"channel_id" gorm:"index"`
-	Gpu             string `json:"gpu" gorm:"type:varchar(255)"`
-	AgentVersion    string `json:"agent_version" gorm:"type:varchar(32)"`
-	Online          bool   `json:"online"`
-	ProbeFailures   int    `json:"-"`
-	ProbeSuccesses  int    `json:"-"`
-	LastOkAt        int64  `json:"last_ok_at"`
-	LastError       string `json:"last_error" gorm:"type:varchar(255)"`
-	CreatedAt       int64  `json:"created_at"`
-	UpdatedAt       int64  `json:"updated_at"`
+	Endpoint        *ProviderEndpoint `json:"endpoint" gorm:"-"`
+	Id              int               `json:"id"`
+	UserId          int               `json:"user_id" gorm:"index"`
+	Name            string            `json:"name" gorm:"type:varchar(64)"`
+	Status          int               `json:"status" gorm:"index"`
+	EnrollTokenHash string            `json:"-" gorm:"type:varchar(64);index"` // kept after joining so a replay reports token_used
+	EnrollExpiresAt int64             `json:"enroll_expires_at"`
+	EnrolledAt      int64             `json:"enrolled_at"`
+	HeadscaleKeyId  string            `json:"-" gorm:"type:varchar(32)"` // the pre-auth key most recently issued to this node
+	HeadscaleNodeId string            `json:"-" gorm:"type:varchar(32)"` // set once the gateway matched the device that joined with it
+	TailnetIp       string            `json:"tailnet_ip" gorm:"type:varchar(64)"`
+	EngineKey       string            `json:"-" gorm:"type:text"`              // node_key: sent by the gateway to the node; recoverable like a channel key
+	NodeKeyHash     string            `json:"-" gorm:"type:varchar(64);index"` // sha256 of the node_key, to look the node up from /me
+
+	CleanupPending     bool   `json:"-" gorm:"not null;default:false;index"`
+	ContractVersion    int    `json:"-" gorm:"not null;default:0"`
+	IssuingUntil       int64  `json:"-" gorm:"not null;default:0"`
+	DesiredEndpoint    string `json:"-" gorm:"type:varchar(256);not null;default:''"`
+	EffectiveEndpoint  string `json:"-" gorm:"type:varchar(256);not null;default:''"`
+	EndpointGeneration int64  `json:"-" gorm:"not null;default:0"`
+	Models             string `json:"models" gorm:"type:text"` // comma-separated catalog models the last good probe found
+	ChannelId          int    `json:"channel_id" gorm:"index"`
+	Gpu                string `json:"gpu" gorm:"type:varchar(255)"`
+	AgentVersion       string `json:"agent_version" gorm:"type:varchar(32)"`
+	Online             bool   `json:"online"`
+	ProbeFailures      int    `json:"-"`
+	ProbeSuccesses     int    `json:"-"`
+	LastOkAt           int64  `json:"last_ok_at"`
+	LastError          string `json:"last_error" gorm:"type:varchar(255)"`
+	CreatedAt          int64  `json:"created_at"`
+	UpdatedAt          int64  `json:"updated_at"`
 }
 
 func CreateProviderNode(node *ProviderNode) error {
 	now := common.GetTimestamp()
+	node.ContractVersion = 1
 	node.Status = ProviderNodeStatusPending
 	node.CreatedAt, node.UpdatedAt = now, now
 	return DB.Create(node).Error
+}
+
+// RetireLegacyProviderNodes freezes old-protocol rows before the HTTP server
+// starts, even when the provider control plane has no configuration. Remote
+// deletion remains durable in cleanup_pending for the elected coordinator.
+func RetireLegacyProviderNodes() error {
+	var nodes []*ProviderNode
+	if err := DB.Where("contract_version = ?", 0).Find(&nodes).Error; err != nil {
+		return err
+	}
+	for _, node := range nodes {
+		if err := RevokeProviderNode(node); err != nil && !errors.Is(err, ErrProviderNodeStateChanged) {
+			return err
+		}
+	}
+	return nil
 }
 
 // CountLiveProviderNodes counts a user's nodes that are not revoked and not
@@ -153,13 +179,13 @@ func transitionProviderNode(tx *gorm.DB, id int, from []int, fields map[string]a
 // newly issued pre-auth key replaces the previous one. It succeeds only while
 // no device has been matched to the node and the key it replaces is still the
 // current one, so concurrent redemptions cannot both win.
-func RedeemProviderNode(node *ProviderNode, now int64, newKeyId, engineKey, keyHash string, port int, gpu, agentVersion string) error {
+func RedeemProviderNode(node *ProviderNode, now int64, newKeyId, engineKey, keyHash string, gpu, agentVersion string) error {
 	fields := map[string]any{
 		"status":           ProviderNodeStatusEnrolled,
 		"headscale_key_id": newKeyId,
 		"engine_key":       engineKey,
 		"node_key_hash":    keyHash,
-		"engine_port":      port,
+		"issuing_until":    0,
 		"gpu":              gpu,
 		"agent_version":    agentVersion,
 		"updated_at":       now,
@@ -180,14 +206,54 @@ func RedeemProviderNode(node *ProviderNode, now int64, newKeyId, engineKey, keyH
 	return nil
 }
 
-// SetProviderNodeTailnet records the Headscale device the gateway matched to
-// the node's own pre-auth key. If the node already has a channel, its base
-// URL follows the address in the same transaction, so traffic never goes to
-// an address Headscale may since have handed to another node.
-func SetProviderNodeTailnet(node *ProviderNode, headscaleNodeId, ip, baseURL string) error {
+// Binding a device never changes the engine URL. Only a proved publication can do so.
+func SetProviderNodeTailnet(node *ProviderNode, headscaleNodeId, ip string) error {
+	result := DB.Model(&ProviderNode{}).
+		Where("id = ? AND status <> ? AND headscale_key_id = ?", node.Id, ProviderNodeStatusRevoked, node.HeadscaleKeyId).
+		Where("headscale_node_id = '' OR headscale_node_id = ?", headscaleNodeId).
+		Updates(map[string]any{"headscale_node_id": headscaleNodeId, "tailnet_ip": ip, "updated_at": common.GetTimestamp()})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrProviderNodeStateChanged
+	}
+	return nil
+}
+
+// ReserveProviderAuthKey persists the latest time at which an uncertain
+// create request could leave a valid key in Headscale. A restart must honor it.
+func ReserveProviderAuthKey(node *ProviderNode, now, expires int64) error {
+	result := DB.Model(&ProviderNode{}).
+		Where("id = ? AND contract_version = 1 AND status IN ?", node.Id, []int{ProviderNodeStatusPending, ProviderNodeStatusEnrolled}).
+		Where("headscale_node_id = '' AND headscale_key_id = ? AND enroll_expires_at > ? AND issuing_until <= ?", node.HeadscaleKeyId, now, now).
+		Update("issuing_until", expires)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrProviderNodeStateChanged
+	}
+	return nil
+}
+
+// StageProviderEndpoint closes routing and invalidates all previous probe
+// results before the coordinator changes the Headscale policy.
+func StageProviderEndpoint(node *ProviderNode, desired string) error {
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		result := tx.Model(&ProviderNode{}).Where("id = ? AND status <> ?", node.Id, ProviderNodeStatusRevoked).
-			Updates(map[string]any{"headscale_node_id": headscaleNodeId, "tailnet_ip": ip, "updated_at": common.GetTimestamp()})
+		result := tx.Model(&ProviderNode{}).Where("id = ? AND endpoint_generation = ? AND status <> ?", node.Id, node.EndpointGeneration, ProviderNodeStatusRevoked).
+			Updates(map[string]any{
+				"endpoint_generation": node.EndpointGeneration + 1,
+				"desired_endpoint":    desired,
+				"effective_endpoint":  "",
+				"online":              false,
+				"models":              "",
+				"probe_failures":      0,
+				"probe_successes":     0,
+				"last_error":          "",
+				"last_ok_at":          0,
+				"updated_at":          common.GetTimestamp(),
+			})
 		if result.Error != nil {
 			return result.Error
 		}
@@ -197,7 +263,36 @@ func SetProviderNodeTailnet(node *ProviderNode, headscaleNodeId, ip, baseURL str
 		if node.ChannelId == 0 {
 			return nil
 		}
-		return tx.Model(&Channel{}).Where("id = ?", node.ChannelId).Update("base_url", baseURL).Error
+		if _, err := setProviderChannelStatusTx(tx, node.ChannelId, []int{common.ChannelStatusEnabled}, common.ChannelStatusAutoDisabled); err != nil {
+			return err
+		}
+		if err := tx.Model(&Channel{}).Where("id = ?", node.ChannelId).Updates(map[string]any{"base_url": "", "models": "", "param_override": nil}).Error; err != nil {
+			return err
+		}
+		return tx.Where("channel_id = ?", node.ChannelId).Delete(&Ability{}).Error
+	})
+	if err == nil && node.ChannelId != 0 {
+		BumpSyncTopic(SyncTopicChannels)
+	}
+	return err
+}
+
+func CommitProviderEndpoint(node *ProviderNode) error {
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&ProviderNode{}).
+			Where("id = ? AND endpoint_generation = ?", node.Id, node.EndpointGeneration).
+			Where("desired_endpoint = ? AND status <> ?", node.DesiredEndpoint, ProviderNodeStatusRevoked).
+			Update("effective_endpoint", node.DesiredEndpoint)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return ErrProviderNodeStateChanged
+		}
+		if node.ChannelId == 0 {
+			return nil
+		}
+		return tx.Model(&Channel{}).Where("id = ?", node.ChannelId).Update("base_url", node.DesiredEndpoint).Error
 	})
 	if err == nil && node.ChannelId != 0 {
 		BumpSyncTopic(SyncTopicChannels)
@@ -229,6 +324,9 @@ func SetProviderNodeModels(node *ProviderNode, models []string, paramOverride st
 		if err := tx.Model(&Channel{}).Where("id = ?", channel.Id).
 			Updates(map[string]any{"models": channel.Models, "param_override": channel.ParamOverride}).Error; err != nil {
 			return err
+		}
+		if len(models) == 0 {
+			return tx.Where("channel_id = ?", channel.Id).Delete(&Ability{}).Error
 		}
 		return channel.UpdateAbilities(tx)
 	})
@@ -382,24 +480,51 @@ func ApproveProviderNode(id int) error {
 func RevokeProviderNode(node *ProviderNode) error {
 	channelChanged := false
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		if err := transitionProviderNode(tx, node.Id, []int{
-			ProviderNodeStatusPending, ProviderNodeStatusEnrolled, ProviderNodeStatusReview, ProviderNodeStatusActive,
-		}, map[string]any{
-			"status":            ProviderNodeStatusRevoked,
-			"enroll_token_hash": "",
-			"online":            false,
-		}); err != nil {
+		states := []int{ProviderNodeStatusPending, ProviderNodeStatusEnrolled, ProviderNodeStatusReview, ProviderNodeStatusActive}
+		fields := map[string]any{
+			"status":              ProviderNodeStatusRevoked,
+			"cleanup_pending":     true,
+			"enroll_token_hash":   "",
+			"engine_key":          "",
+			"desired_endpoint":    "",
+			"effective_endpoint":  "",
+			"models":              "",
+			"endpoint_generation": gorm.Expr("endpoint_generation + 1"),
+			"probe_successes":     0,
+			"probe_failures":      0,
+			"online":              false,
+		}
+		if node.ContractVersion == 0 {
+			// Include previously revoked legacy rows: they may still have a
+			// recoverable channel key and no immutable provider-source marker.
+			states = append(states, ProviderNodeStatusRevoked)
+			fields["contract_version"] = -1
+		}
+		if err := transitionProviderNode(tx, node.Id, states, fields); err != nil {
 			return err
 		}
 		if node.ChannelId == 0 {
 			return nil
+		}
+		if node.ContractVersion == 0 {
+			// The source marker is create-only on the public Channel model.
+			table := tx.NamingStrategy.TableName("Channel")
+			if err := tx.Table(table).Where("id = ? AND provider_node_id = 0", node.ChannelId).UpdateColumn("provider_node_id", node.Id).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.Model(&Channel{}).Where("id = ?", node.ChannelId).Updates(map[string]any{"base_url": "", "key": "", "models": "", "param_override": nil}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("channel_id = ?", node.ChannelId).Delete(&Ability{}).Error; err != nil {
+			return err
 		}
 		var err error
 		channelChanged, err = setProviderChannelStatusTx(tx, node.ChannelId,
 			[]int{common.ChannelStatusEnabled, common.ChannelStatusAutoDisabled}, common.ChannelStatusManuallyDisabled)
 		return err
 	})
-	if err == nil && channelChanged {
+	if err == nil && node.ChannelId != 0 && (channelChanged || node.ContractVersion == 0) {
 		publishProviderChannelStatus(node.ChannelId, common.ChannelStatusManuallyDisabled)
 	}
 	return err

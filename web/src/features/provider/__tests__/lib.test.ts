@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { describe, expect, test } from 'vitest'
 
-import { buildJoinCommand, getProviderNodeState, startOfLocalDay } from '../lib'
+import { getProviderNodeState, startOfLocalDay } from '../lib'
 import { PROVIDER_NODE_STATUS, type ProviderNode } from '../types'
 
 const node: ProviderNode = {
@@ -31,7 +31,7 @@ const node: ProviderNode = {
   tailnet_ip: '',
   channel_id: 0,
   models: '',
-  engine_port: 0,
+  endpoint: null,
   gpu: '',
   agent_version: '',
   online: false,
@@ -55,14 +55,6 @@ describe('getProviderNodeState', () => {
       'success'
     )
     expect(getProviderNodeState(active, 0).labelKey).toBe('Offline')
-  })
-})
-
-describe('buildJoinCommand', () => {
-  test('includes the server, token and port but no model for the connector', () => {
-    expect(buildJoinCommand('https://gw.example', 'dpe_x', 18080)).toBe(
-      'dibu-provider join \\\n  --server https://gw.example \\\n  --token dpe_x \\\n  --port 18080'
-    )
   })
 })
 

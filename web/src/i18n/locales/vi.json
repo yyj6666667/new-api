@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Platform address": "Địa chỉ nền tảng",
+    "Copy platform address": "Sao chép địa chỉ nền tảng",
+    "Give the platform address and this token to the deployer on your GPU machine.": "Cung cấp địa chỉ nền tảng và mã này cho trình triển khai trên máy GPU của bạn.",
+    "Waiting for the machine to join, publish its service address and become ready.": "Đang chờ máy tham gia mạng, công bố địa chỉ dịch vụ và sẵn sàng.",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

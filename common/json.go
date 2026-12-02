@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"strings"
 
 	"github.com/MoeForge/moego/json"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
@@ -110,4 +111,55 @@ func GetJsonType(data RawMessage) string {
 // JsonRawMessageToString returns JSON strings as their decoded value and other JSON values as raw text.
 func JsonRawMessageToString(data RawMessage) string {
 	return kitutil.JsonRawMessageToString(data)
+}
+
+// VerifyJSONModel accepts a single top-level model matching the routing
+// decision. Token walking preserves large replayable bodies on disk and does
+// not let duplicate members be interpreted differently by two JSON parsers.
+func VerifyJSONModel(reader io.Reader, model string) error {
+	invalid := errors.New("provider request does not match the selected model")
+	decoder := json.NewDecoder(reader)
+	first, err := decoder.Token()
+	if err != nil || first != json.Delim('{') || model == "" {
+		return invalid
+	}
+	seen := false
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		if name, ok := key.(string); ok && strings.EqualFold(name, "model") {
+			value, err := decoder.Token()
+			if err != nil || name != "model" || seen || value != model {
+				return invalid
+			}
+			seen = true
+			continue
+		}
+		depth := 0
+		for {
+			token, err := decoder.Token()
+			if err != nil {
+				return err
+			}
+			switch token {
+			case json.Delim('{'), json.Delim('['):
+				depth++
+			case json.Delim('}'), json.Delim(']'):
+				depth--
+			}
+			if depth == 0 {
+				break
+			}
+		}
+	}
+	end, err := decoder.Token()
+	if err != nil || end != json.Delim('}') || !seen {
+		return invalid
+	}
+	if _, err = decoder.Token(); err != io.EOF {
+		return invalid
+	}
+	return nil
 }

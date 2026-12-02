@@ -1255,6 +1255,10 @@ func UpdateChannel(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	if originChannel.IsManagedProvider() && ((channel.Type != 0 && channel.Type != constant.ChannelTypeOpenAI) || len(channel.GetSetting().TaskPluginBindings()) > 0) {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
 	originProxy := originChannel.GetSetting().Proxy
 	proxyChanged := false
 	_, settingProvided := requestData["setting"]

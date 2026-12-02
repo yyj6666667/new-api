@@ -458,22 +458,26 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	if !summary.hasBillableUsage() {
 		extraContent = append(extraContent, common.NewMessage("Upstream returned no usage, so nothing was charged (possibly an upstream timeout)"))
 		logger.LogError(ctx, common.LogText("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, summary.ModelName, relayInfo.FinalPreConsumedQuota))
-	} else {
+	} else if relayInfo.Provider == nil {
 		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, summary.Quota)
 		model.UpdateChannelUsedQuota(relayInfo.ChannelId, summary.Quota)
 	}
 
-	settleErr := SettleBilling(ctx, relayInfo, summary.Quota)
-	if settleErr != nil {
-		logger.LogError(ctx, common.LogText("error settling billing: %s", settleErr.Error()))
+	if relayInfo.Provider != nil && relayInfo.SubscriptionId != 0 {
+		relayInfo.SubscriptionPostDelta = int64(summary.Quota - relayInfo.FinalPreConsumedQuota)
+	}
+	if relayInfo.Provider == nil {
+		if settleErr := SettleBilling(ctx, relayInfo, summary.Quota); settleErr != nil {
+			logger.LogError(ctx, common.LogText("error settling billing: %s", settleErr.Error()))
+		}
 	}
 
 	logModel := summary.ModelName
-	if strings.HasPrefix(logModel, "gpt-4-gizmo") {
+	if relayInfo.Provider == nil && strings.HasPrefix(logModel, "gpt-4-gizmo") {
 		logModel = "gpt-4-gizmo-*"
 		extraContent = append(extraContent, common.NewMessage("Model {{model}}", map[string]any{"model": summary.ModelName}))
 	}
-	if strings.HasPrefix(logModel, "gpt-4o-gizmo") {
+	if relayInfo.Provider == nil && strings.HasPrefix(logModel, "gpt-4o-gizmo") {
 		logModel = "gpt-4o-gizmo-*"
 		extraContent = append(extraContent, common.NewMessage("Model {{model}}", map[string]any{"model": summary.ModelName}))
 	}
@@ -543,7 +547,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 
 	attachQuotaSaturation(ctx, relayInfo, other)
 
-	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
+	params := model.RecordConsumeLogParams{
 		ChannelId:        relayInfo.ChannelId,
 		PromptTokens:     summary.PromptTokens,
 		CompletionTokens: summary.CompletionTokens,
@@ -556,12 +560,39 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		IsStream:         relayInfo.IsStream,
 		Group:            relayInfo.UsingGroup,
 		Other:            other,
-	})
-	// A provider earns only from a charge that settled.
-	if summary.hasBillableUsage() && settleErr == nil {
-		estimated := originUsage == nil || common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens) ||
-			(originUsage.BillingUsage != nil && originUsage.BillingUsage.Estimated)
-		RecordProviderEarning(ctx, relayInfo.ChannelId, logModel, summary.PromptTokens, summary.CompletionTokens, summary.Quota, estimated)
+	}
+	if relayInfo.Provider != nil {
+		estimated := originUsage == nil || common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens) || (originUsage.BillingUsage != nil && originUsage.BillingUsage.Estimated)
+		other.SetPublic("estimated", estimated)
+		log := model.BuildConsumeLog(ctx, relayInfo.UserId, params)
+		log.RequestId = relayInfo.RequestId
+		if relayInfo.IsPlayground {
+			log.TokenId = 0
+		}
+		actual, err := model.SettleProviderRelay(relayInfo.RequestId, log, other, estimated, summary.hasBillableUsage())
+		if err != nil {
+			logger.LogError(ctx, common.LogText("provider settlement failed: %s", err.Error()))
+			relayInfo.ProviderSettlementError = err
+			return
+		}
+		params.Quota = actual
+		if relayInfo.SubscriptionId != 0 {
+			relayInfo.SubscriptionPostDelta = int64(actual - relayInfo.FinalPreConsumedQuota)
+		}
+		if session, ok := relayInfo.Billing.(*providerBillingSession); ok && !session.closed {
+			session.closed = true
+			model.ExportConsumeLog(log, params)
+			if actual > 0 {
+				if relayInfo.SubscriptionId != 0 {
+					checkAndSendSubscriptionQuotaNotify(relayInfo)
+				} else {
+					checkAndSendQuotaNotify(relayInfo, actual-session.reserved, session.reserved)
+				}
+			}
+		}
+		common.SetContextKey(ctx, constant.ContextKeyConsumeLog, &params)
+	} else {
+		model.RecordConsumeLog(ctx, relayInfo.UserId, params)
 	}
 	relayInfo.PerformanceOutputTokens = int64(summary.CompletionTokens)
 }

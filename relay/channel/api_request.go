@@ -375,6 +375,62 @@ func signUpstreamRequest(adaptor any, c *gin.Context, info *common.RelayInfo, me
 }
 
 func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody io.Reader) (*http.Response, error) {
+	if common2.GetContextKeyBool(c, appconstant.ContextKeyProviderChannel) && info.Provider == nil {
+		return nil, errors.New("provider request has no reserved dispatch")
+	}
+	if p := info.Provider; p != nil {
+		if info.ChannelId != p.ChannelID || info.UpstreamModelName != p.ModelName || info.OriginModelName != p.ModelName || c.Request.Method != http.MethodPost {
+			return nil, errors.New("provider dispatch changed before send")
+		}
+		path := "/v1/chat/completions"
+		if info.RelayMode == constant.RelayModeResponses {
+			path = "/v1/responses"
+		} else if info.RelayMode != constant.RelayModeChatCompletions {
+			return nil, errors.New("unsupported provider endpoint")
+		}
+		// Verify the final body after native overrides and request plugins.
+		// Production paths give us a replayable cursor even when storage is on disk.
+		switch body := requestBody.(type) {
+		case common2.ReplayableBody:
+			cursor, err := body.NewReader()
+			if err != nil {
+				return nil, err
+			}
+			err = common2.VerifyJSONModel(cursor, p.ModelName)
+			cursor.Close()
+			if err != nil {
+				return nil, err
+			}
+		case io.ReadSeeker:
+			if err := common2.VerifyJSONModel(body, p.ModelName); err != nil {
+				return nil, err
+			}
+			if _, err := body.Seek(0, io.SeekStart); err != nil {
+				return nil, err
+			}
+		default:
+			return nil, errors.New("provider request body is not verifiable")
+		}
+		req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodPost, p.BaseURL+path, requestBody)
+		if err != nil {
+			return nil, err
+		}
+		// Only the node credential and protocol headers cross this trust boundary.
+		req.Header.Set("Authorization", "Bearer "+p.NodeKey)
+		req.Header.Set("Content-Type", "application/json")
+		if info.IsStream {
+			req.Header.Set("Accept", "text/event-stream")
+		} else {
+			req.Header.Set("Accept", "application/json")
+		}
+		// A provider generation is a single attempt. No replayable body, reference
+		// to a customer credential, user-supplied override, or redirect handler.
+		req.GetBody = nil
+		common2.SetContextKey(c, appconstant.ContextKeyUpstreamRequestOrigin, p.BaseURL)
+		client := *p.Client
+		client.CheckRedirect = keepUpstreamRedirectResponse
+		return client.Do(req)
+	}
 	fullRequestURL, err := a.GetRequestURL(info)
 	if err != nil {
 		return nil, fmt.Errorf("get request url failed: %w", err)

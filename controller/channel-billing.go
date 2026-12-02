@@ -628,6 +628,9 @@ func fetchAdvancedCustomBalance(channel *model.Channel) (channelBalanceResult, e
 // its detail next to the USD balance the query writes.
 func updateChannelBalance(channel *model.Channel) (channelBalanceResult, error) {
 	var result channelBalanceResult
+	if channel.IsManagedProvider() {
+		return result, fmt.Errorf("provider balances are recorded in the provider earnings ledger")
+	}
 	var err error
 	if channel.Type == constant.ChannelTypeAdvancedCustom {
 		result, err = fetchAdvancedCustomBalance(channel)

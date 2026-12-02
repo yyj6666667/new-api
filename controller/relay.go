@@ -102,8 +102,14 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	defer func() {
 		if newAPIError != nil {
+			if relayInfo != nil && relayInfo.Provider != nil && c.Request.Context().Err() != nil {
+				return
+			}
 			service.RecordRequestPolicyTermination(c, newAPIError)
 			logger.LogError(c, common.LogText("relay error: %s", common.LocalLogPreview(newAPIError.Error())))
+			if relayInfo != nil && relayInfo.ProviderSettlementError != nil && c.Writer.Written() {
+				return
+			}
 			newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
 			upstreamURLs := common.UpstreamAddresses(c)
 			if relayFormat != types.RelayFormatOpenAIRealtime && c.Writer.Written() &&
@@ -187,6 +193,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		return
 	}
 	defer func() {
+		// A provider reservation may outlive a failed plugin/adaptor or a panic.
+		// Every handler exit must leave it settled or refunded.
+		if relayInfo.Provider != nil && relayInfo.Billing != nil && relayInfo.Billing.NeedsRefund() && newAPIError == nil {
+			relayInfo.ProviderSettlementError = errors.New("provider request ended without settlement")
+			newAPIError = types.NewError(relayInfo.ProviderSettlementError, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
+		}
 		newAPIError = relay.RefundFailedRequestBilling(c, relayInfo, newAPIError)
 	}()
 
@@ -209,6 +221,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		if channelErr != nil {
 			logger.LogError(c, channelErr.Error())
 			newAPIError = channelErr
+			break
+		}
+		if common.GetContextKeyBool(c, constant.ContextKeyProviderChannel) && (relayInfo.Provider == nil || relayInfo.Provider.ChannelID != channel.Id) {
+			newAPIError = types.NewError(errors.New("provider dispatch is not reserved for this attempt"), types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
 			break
 		}
 		service.AppendUsedChannel(c, channel.Id)
@@ -244,6 +260,17 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 		finishReply()
 
+		if relayInfo.Provider != nil {
+			if c.Request.Context().Err() != nil {
+				newAPIError = types.NewError(c.Request.Context().Err(), types.ErrorCodeDoRequestFailed, types.ErrOptionWithSkipRetry())
+				break
+			}
+			if relayInfo.ProviderSettlementError != nil {
+				newAPIError = types.NewError(relayInfo.ProviderSettlementError, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
+				break
+			}
+		}
+
 		if newAPIError == nil {
 			service.MarkRequestPolicySuccess(c, relayInfo.StreamStatus)
 			relayInfo.LastError = nil
@@ -253,11 +280,15 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		newAPIError = service.NormalizeViolationFeeError(newAPIError)
 		relayInfo.LastError = newAPIError
 
-		decision := service.DecideRelayRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry())
+		remaining := common.RetryTimes - retryParam.GetRetry()
+		if relayInfo.Provider != nil {
+			remaining = 0
+		}
+		decision := service.DecideRelayRetry(c, newAPIError, remaining)
 		service.RecordPolicyFailure(c, channel.Id, newAPIError, decision)
 		processChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError, relayInfo)
 
-		if decision.Action != "retry" {
+		if relayInfo.Provider != nil || decision.Action != "retry" {
 			break
 		}
 	}

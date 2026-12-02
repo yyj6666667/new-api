@@ -621,6 +621,15 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 		logTaskPluginChannelDecision(c, nil, modelName, "channel_rejected", "nil_channel")
 		return types.NewError(errors.New("channel is nil"), types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
 	}
+	if channel.IsManagedProvider() {
+		if channel.Type != constant.ChannelTypeOpenAI || expectedPlugin != "" || len(channel.GetSetting().TaskPluginBindings()) > 0 {
+			return types.NewErrorWithStatusCode(errors.New("unsupported provider channel adaptor"), types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+		}
+		path := c.Request.URL.Path
+		if c.Request.Method != http.MethodPost || (path != "/v1/chat/completions" && path != "/pg/chat/completions" && path != "/v1/responses" && path != "/pg/responses") {
+			return types.NewErrorWithStatusCode(errors.New("unsupported provider endpoint"), types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+		}
+	}
 	if expectedPlugin != "" && !channelMatchesExpectedTaskPlugin(c, channel, expectedPlugin) {
 		logTaskPluginChannelDecision(c, channel, modelName, "channel_rejected", "identity_mismatch")
 		return types.NewError(
@@ -668,6 +677,7 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 			)
 		}
 	}
+	common.SetContextKey(c, constant.ContextKeyProviderChannel, channel.IsManagedProvider())
 	common.SetContextKey(c, constant.ContextKeyChannelId, channel.Id)
 	common.SetContextKey(c, constant.ContextKeyChannelName, channel.Name)
 	common.SetContextKey(c, constant.ContextKeyChannelType, channel.Type)

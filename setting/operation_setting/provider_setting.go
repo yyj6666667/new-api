@@ -1,7 +1,6 @@
 package operation_setting
 
 import (
-	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -22,23 +21,19 @@ type ProviderModel struct {
 type ProviderSetting struct {
 	Enabled         bool            `json:"enabled"`
 	Models          []ProviderModel `json:"models"`
-	EnginePortMin   int             `json:"engine_port_min"` // engine ports a node may declare; the tailnet ACL allows exactly this range
-	EnginePortMax   int             `json:"engine_port_max"`
 	ChannelGroup    string          `json:"channel_group"` // New API group provider channels serve
 	MaxNodesPerUser int             `json:"max_nodes_per_user"`
-	EnrollTTLMinute int             `json:"enroll_ttl_minutes"`
-	RevenueShare    float64         `json:"revenue_share"` // provider's share of what the customer paid, 0..1
+
+	RevenueShare float64 `json:"revenue_share"` // provider's share of what the customer paid, 0..1
 }
 
 var providerSetting = ProviderSetting{
 	Enabled:         false,
 	Models:          []ProviderModel{},
-	EnginePortMin:   18080,
-	EnginePortMax:   18099,
 	ChannelGroup:    "default",
 	MaxNodesPerUser: 3,
-	EnrollTTLMinute: 30,
-	RevenueShare:    0.7,
+
+	RevenueShare: 0.7,
 }
 
 func init() {
@@ -75,9 +70,7 @@ type HeadscaleConfig struct {
 	APIKey      string
 	User        string // Headscale user id that owns provider pre-auth keys
 	LoginServer string // control URL handed to deployers; defaults to URL
-	// TailnetProxy is how the gateway reaches node engines. Empty means the
-	// gateway host routes the tailnet itself (kernel TUN); otherwise it is the
-	// SOCKS5 proxy of a userspace tailscaled, e.g. socks5://127.0.0.1:1055.
+	// Loopback SOCKS5 endpoint of the dedicated userspace gateway.
 	TailnetProxy string
 }
 
@@ -99,13 +92,6 @@ func GetHeadscaleConfig() HeadscaleConfig {
 // and fully configured.
 func ProviderNetworkReady() bool {
 	cfg := GetHeadscaleConfig()
-	if cfg.TailnetProxy != "" {
-		if u, err := url.Parse(cfg.TailnetProxy); err != nil || u.Host == "" {
-			return false
-		}
-	}
 	return providerSetting.Enabled && cfg.URL != "" && cfg.APIKey != "" && cfg.User != "" &&
-		len(providerSetting.Models) > 0 &&
-		providerSetting.EnginePortMin > 0 && providerSetting.EnginePortMin <= providerSetting.EnginePortMax &&
-		providerSetting.EnginePortMax < 65536
+		len(providerSetting.Models) > 0
 }

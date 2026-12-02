@@ -476,3 +476,17 @@ func TestSharedEndpointRebindsToBoundNewAPIExtension(t *testing.T) {
 	assert.Equal(t, "alpha", c.GetString("task_plugin_key"), "the first bound candidate executes regardless of the earlier pin")
 	assert.Equal(t, "alpha", c.MustGet(jsplugin.ContextKeyPinnedEndpoint).(jsplugin.PinnedEndpoint).Plugin.Meta.Key)
 }
+
+func TestProviderRelayRejectsDifferentAdaptor(t *testing.T) {
+	for _, ch := range []model.Channel{
+		{ProviderNodeID: 1, Type: constant.ChannelTypeTaskPlugin},
+		{ProviderNodeID: 1, Type: constant.ChannelTypeOpenAI, Setting: common.GetPointer(`{"task_plugin_key":"custom"}`)},
+	} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		apiErr := SetupContextForSelectedChannel(c, &ch, "model")
+		require.NotNil(t, apiErr)
+		require.Equal(t, http.StatusServiceUnavailable, apiErr.StatusCode)
+		require.Empty(t, c.GetString("channel_key"))
+	}
+}

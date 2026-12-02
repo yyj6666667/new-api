@@ -30,23 +30,17 @@ import { Label } from '@/components/ui/label'
 import { formatTimestamp } from '@/lib/format'
 
 import { createProviderNode } from '../api'
-import { buildJoinCommand } from '../lib'
-import type { CreatedProviderNode, ProviderOverview } from '../types'
+import type { CreatedProviderNode } from '../types'
 
 type AddNodeDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
-  overview: ProviderOverview | null
 }
 
 // Creates a node and shows its enrollment token exactly once; the token is
 // not stored by the server and cannot be shown again. The deployer on the
 // GPU machine uses it to enroll the model it serves.
-export function AddNodeDialog({
-  open,
-  onOpenChange,
-  overview,
-}: AddNodeDialogProps) {
+export function AddNodeDialog({ open, onOpenChange }: AddNodeDialogProps) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const [name, setName] = useState('')
@@ -70,13 +64,6 @@ export function AddNodeDialog({
     onOpenChange(next)
   }
 
-  const models = overview?.models ?? []
-  const portMin = overview?.engine_port_min ?? 0
-  const portMax = overview?.engine_port_max ?? 0
-  const command = created
-    ? buildJoinCommand(window.location.origin, created.enroll_token, portMin)
-    : ''
-
   return (
     <Dialog
       open={open}
@@ -85,7 +72,7 @@ export function AddNodeDialog({
       description={
         created
           ? t(
-              'Give this token to the deployer on your GPU machine. It works once and is shown only now.'
+              'Give the platform address and this token to the deployer on your GPU machine.'
             )
           : t('Give the machine a name you will recognize.')
       }
@@ -98,7 +85,7 @@ export function AddNodeDialog({
             disabled={!name.trim() || mutation.isPending}
             onClick={() => mutation.mutate()}
           >
-            {t('Create join command')}
+            {t('Add a GPU node')}
           </Button>
         )
       }
@@ -125,28 +112,18 @@ export function AddNodeDialog({
                   time: formatTimestamp(created.node.enroll_expires_at),
                 })}
               </p>
-              <p>
-                {t(
-                  'The deployer serves one of these models: {{models}}, on a port from {{min}} to {{max}}, then enrolls with this token. No root access or public IP is needed.',
-                  {
-                    models: models.map((m) => m.name).join(', '),
-                    min: portMin,
-                    max: portMax,
-                  }
-                )}
-              </p>
             </AlertDescription>
           </Alert>
           <div className='space-y-1'>
-            <Label>{t('Or connect with the reference connector')}</Label>
+            <Label>{t('Platform address')}</Label>
             <div className='relative'>
               <pre className='bg-muted overflow-x-auto rounded-md p-3 pe-12 text-xs leading-relaxed'>
-                {command}
+                {window.location.origin}
               </pre>
               <CopyButton
-                value={command}
+                value={window.location.origin}
                 className='absolute end-2 top-2'
-                aria-label={t('Copy join command')}
+                aria-label={t('Copy platform address')}
               />
             </div>
           </div>

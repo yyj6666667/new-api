@@ -1,5 +1,9 @@
 {
   "translation": {
+    "Platform address": "平台位址",
+    "Copy platform address": "複製平台位址",
+    "Give the platform address and this token to the deployer on your GPU machine.": "將平台位址和此權杖交給 GPU 機器上的部署程式。",
+    "Waiting for the machine to join, publish its service address and become ready.": "等待機器加入網路、發布服務位址並就緒。",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

@@ -93,11 +93,7 @@ export function ProviderNodes() {
           </div>
         </SectionPageLayout.Content>
       </SectionPageLayout>
-      <AddNodeDialog
-        open={adding}
-        onOpenChange={setAdding}
-        overview={overview}
-      />
+      <AddNodeDialog open={adding} onOpenChange={setAdding} />
     </>
   )
 }

@@ -10,8 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -24,8 +24,8 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"gorm.io/gorm"
 
 	"github.com/bytedance/gopkg/util/gopool"
 )
@@ -49,25 +49,10 @@ const (
 	providerChannelTag        = "dibu-provider"
 )
 
-var headscaleClient = &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
-
-// providerProbeClient reaches node engines: through the configured tailnet
-// proxy, or directly when the gateway host routes the tailnet itself. Never
-// through an ambient proxy from the environment, and never following a
-// redirect. Probes are infrequent, so connections are not kept alive and a
-// client per probe holds nothing open.
-func providerProbeClient() *http.Client {
-	transport := &http.Transport{Proxy: nil, DisableKeepAlives: true}
-	if proxy := operation_setting.GetHeadscaleConfig().TailnetProxy; proxy != "" {
-		if u, err := url.Parse(proxy); err == nil {
-			transport.Proxy = http.ProxyURL(u)
-		}
-	}
-	return &http.Client{
-		Timeout:       providerProbeTimeout,
-		Transport:     transport,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+var headscaleClient = &http.Client{
+	Timeout:       10 * time.Second,
+	Transport:     &http.Transport{Proxy: nil},
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
 // ---- secrets ----
@@ -108,6 +93,8 @@ func (d headscaleNode) preAuthKeyId() string {
 	return d.PreAuthKey.Id
 }
 
+var errHeadscaleMissing = errors.New("Headscale object no longer exists")
+
 func headscaleDo(ctx context.Context, method, path string, body any, out any) error {
 	cfg := operation_setting.GetHeadscaleConfig()
 	var reader io.Reader
@@ -130,6 +117,9 @@ func headscaleDo(ctx context.Context, method, path string, body any, out any) er
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if resp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("headscale %s %s: %w", method, path, errHeadscaleMissing)
+	}
 	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("headscale %s %s: HTTP %d", method, path, resp.StatusCode)
 	}
@@ -140,7 +130,7 @@ func headscaleDo(ctx context.Context, method, path string, body any, out any) er
 }
 
 // CreateProviderAuthKey issues a single-use, short-lived, provider-tagged key.
-func CreateProviderAuthKey(ctx context.Context) (*headscalePreAuthKey, error) {
+func createProviderAuthKey(ctx context.Context, expires int64) (*headscalePreAuthKey, error) {
 	var resp struct {
 		PreAuthKey headscalePreAuthKey `json:"preAuthKey"`
 	}
@@ -148,7 +138,7 @@ func CreateProviderAuthKey(ctx context.Context) (*headscalePreAuthKey, error) {
 		"user":       operation_setting.GetHeadscaleConfig().User,
 		"reusable":   false,
 		"ephemeral":  false,
-		"expiration": time.Now().Add(providerAuthKeyTTL).UTC().Format(time.RFC3339),
+		"expiration": time.Unix(expires, 0).UTC().Format(time.RFC3339),
 		"aclTags":    []string{ProviderTag},
 	}, &resp)
 	if err != nil {
@@ -182,25 +172,26 @@ func findProviderDevice(devices []headscaleNode, keyId string) (headscaleNode, b
 	if keyId == "" {
 		return headscaleNode{}, false
 	}
+	var found headscaleNode
 	for _, d := range devices {
-		if d.preAuthKeyId() == keyId && slices.Contains(d.Tags, ProviderTag) {
-			return d, true
+		if d.preAuthKeyId() != keyId {
+			continue
 		}
+		if found.Id != "" || !trustedProviderDevice(d) || d.Id == "" {
+			return headscaleNode{}, false
+		}
+		found = d
 	}
-	return headscaleNode{}, false
+	return found, found.Id != ""
 }
 
 // ---- enrollment ----
 
-type ProviderEndpoint struct {
-	Type string `json:"type"`
-	Port int    `json:"port"`
-}
+type ProviderEndpoint = model.ProviderEndpoint
 
 type ProviderEnrollRequest struct {
-	Endpoint     *ProviderEndpoint `json:"endpoint"`
-	Gpu          string            `json:"gpu"`
-	AgentVersion string            `json:"agent_version"`
+	Gpu          string `json:"gpu"`
+	AgentVersion string `json:"agent_version"`
 }
 
 type ProviderBootstrap struct {
@@ -210,105 +201,134 @@ type ProviderBootstrap struct {
 }
 
 type ProviderEnrollment struct {
-	NodeId    int               `json:"node_id"`
-	NodeKey   string            `json:"node_key"`
-	Endpoint  ProviderEndpoint  `json:"endpoint"`
+	NodeId  int    `json:"node_id"`
+	NodeKey string `json:"node_key"`
+
 	Bootstrap ProviderBootstrap `json:"bootstrap"`
 }
 
 var (
-	ErrProviderEnrollInvalid  = errors.New("invalid or expired enrollment token")
-	ErrProviderEnrollUsed     = errors.New("enrollment token already used: the node has joined the tailnet")
-	ErrProviderEndpointType   = errors.New("unsupported endpoint type")
-	ErrProviderEndpointPort   = errors.New("port is outside the allowed engine port range")
-	ErrProviderEnrollConflict = errors.New("a concurrent enrollment with the same token won, retry")
+	ErrProviderEnrollInvalid   = errors.New("invalid or expired enrollment token")
+	ErrProviderEnrollUsed      = errors.New("enrollment token already used: the node has joined the tailnet")
+	ErrProviderEndpointType    = errors.New("unsupported endpoint type")
+	ErrProviderEndpointAddress = errors.New("invalid endpoint address or device ownership")
+	ErrProviderUnavailable     = errors.New("provider network unavailable")
 )
 
-// ValidateProviderEndpoint checks a declared endpoint against the platform
-// settings; it runs before the token is looked at, so a deployer can fix the
-// declaration and retry with the same token.
-func ValidateProviderEndpoint(e *ProviderEndpoint) error {
-	if e.Type != ProviderEndpointTailscale {
-		return ErrProviderEndpointType
-	}
-	setting := operation_setting.GetProviderSetting()
-	if e.Port < setting.EnginePortMin || e.Port > setting.EnginePortMax {
-		return ErrProviderEndpointPort
-	}
-	return nil
-}
-
-// EnrollProviderNode redeems an enrollment token. Until the node's device has
-// joined the tailnet the same token may be redeemed again (the deployer lost
-// the response): it returns the same node and node_key with a fresh pre-auth
-// key and expires the previous one, so only one key can ever join. Once the
-// device joined, the token reports ErrProviderEnrollUsed.
-func EnrollProviderNode(ctx context.Context, token string, req ProviderEnrollRequest) (*ProviderEnrollment, error) {
-	now := common.GetTimestamp()
+// CheckProviderEnrollToken verifies the credential without issuing network
+// material, including when the request payload is malformed.
+func CheckProviderEnrollToken(token string) (*model.ProviderNode, error) {
+	now := time.Now().Unix()
 	node, err := model.GetProviderNodeByTokenHash(HashProviderToken(token))
-	if err != nil || node.Status == model.ProviderNodeStatusRevoked || node.EnrollExpiresAt <= now {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrProviderEnrollInvalid
+	}
+	if err != nil {
+		return nil, err
+	}
+	if node.ContractVersion != 1 || node.Status == model.ProviderNodeStatusRevoked {
 		return nil, ErrProviderEnrollInvalid
 	}
 	if node.HeadscaleNodeId != "" {
 		return nil, ErrProviderEnrollUsed
 	}
-	if node.HeadscaleKeyId != "" {
-		// The sweeper may not have matched a device that already joined with
-		// the current key; never replace a key that is in use.
-		devices, err := listHeadscaleNodes(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if device, ok := findProviderDevice(devices, node.HeadscaleKeyId); ok {
-			ip := firstIPv4(device.IpAddresses)
-			_ = model.SetProviderNodeTailnet(node, device.Id, ip, providerBaseURL(ip, node.EnginePort))
-			return nil, ErrProviderEnrollUsed
-		}
+	if node.EnrollExpiresAt <= now {
+		return nil, ErrProviderEnrollInvalid
 	}
-	key, err := CreateProviderAuthKey(ctx)
+	return node, nil
+}
+
+func EnrollProviderNode(ctx context.Context, token string, req ProviderEnrollRequest) (*ProviderEnrollment, error) {
+	providerWriter.Lock()
+	defer providerWriter.Unlock()
+	node, err := CheckProviderEnrollToken(token)
 	if err != nil {
 		return nil, err
+	}
+	if !ProviderNetworkReady() {
+		return nil, ErrProviderUnavailable
+	}
+	now := time.Now().Unix()
+	if node.IssuingUntil > now {
+		return nil, errors.New("previous pre-auth key issuance is unresolved")
+	}
+	checkJoined := func() error {
+		devices, err := listHeadscaleNodes(ctx)
+		if err != nil {
+			return err
+		}
+		for _, d := range devices {
+			if d.preAuthKeyId() == node.HeadscaleKeyId {
+				if trustedProviderDevice(d) && d.Id != "" {
+					if err := model.SetProviderNodeTailnet(node, d.Id, providerDeviceIP(d.IpAddresses)); err != nil {
+						return err
+					}
+				}
+				return ErrProviderEnrollUsed
+			}
+		}
+		return nil
+	}
+	if node.HeadscaleKeyId != "" {
+		if err := checkJoined(); err != nil {
+			return nil, err
+		}
+		if err := expireProviderAuthKey(ctx, node.HeadscaleKeyId); err != nil {
+			return nil, err
+		}
+		// A device could have joined while its old key was expiring.
+		if err := checkJoined(); err != nil {
+			return nil, err
+		}
 	}
 	nodeKey := node.EngineKey
 	if nodeKey == "" {
-		if nodeKey, err = NewProviderSecret(""); err != nil {
+		nodeKey, err = NewProviderSecret("")
+		if err != nil {
 			return nil, err
 		}
 	}
-	err = model.RedeemProviderNode(node, now, key.Id, nodeKey, HashProviderToken(nodeKey), req.Endpoint.Port,
-		clampProviderText(req.Gpu, 255), clampProviderText(req.AgentVersion, 32))
-	if err != nil {
-		if expErr := expireProviderAuthKey(ctx, key.Id); expErr != nil {
-			common.SysError(common.LogText("provider node %d: failed to expire unused pre-auth key: %v", node.Id, expErr))
-		}
-		if errors.Is(err, model.ErrProviderNodeStateChanged) {
-			return nil, ErrProviderEnrollConflict
-		}
+	now = time.Now().Unix()
+	expires := now + int64(providerAuthKeyTTL/time.Second)
+	if err := model.ReserveProviderAuthKey(node, now, expires); err != nil {
 		return nil, err
 	}
-	if node.HeadscaleKeyId != "" {
-		if err := expireProviderAuthKey(ctx, node.HeadscaleKeyId); err != nil {
-			// The orphan sweep deletes any device that joins with it anyway.
-			common.SysError(common.LogText("provider node %d: failed to expire replaced pre-auth key: %v", node.Id, err))
-		}
+	key, err := createProviderAuthKey(ctx, expires)
+	if err != nil {
+		return nil, err
 	}
-	return &ProviderEnrollment{
-		NodeId:   node.Id,
-		NodeKey:  nodeKey,
-		Endpoint: ProviderEndpoint{Type: ProviderEndpointTailscale, Port: req.Endpoint.Port},
-		Bootstrap: ProviderBootstrap{
-			LoginServer: operation_setting.GetHeadscaleConfig().LoginServer,
-			Hostname:    ProviderNodeHostname(node.Id),
-			AuthKey:     key.Key,
-		},
-	}, nil
+	if err = model.RedeemProviderNode(node, time.Now().Unix(), key.Id, nodeKey, HashProviderToken(nodeKey), clampProviderText(req.Gpu, 255), clampProviderText(req.AgentVersion, 32)); err != nil {
+		// The durable reservation remains until expiration even if this
+		// request dies before Headscale processes the cancellation.
+		_ = expireProviderAuthKey(ctx, key.Id)
+		return nil, err
+	}
+	return &ProviderEnrollment{NodeId: node.Id, NodeKey: nodeKey, Bootstrap: ProviderBootstrap{
+		LoginServer: operation_setting.GetHeadscaleConfig().LoginServer,
+		Hostname:    ProviderNodeHostname(node.Id),
+		AuthKey:     key.Key,
+	}}, nil
+}
+
+var ErrProviderNodeLimit = errors.New("provider node limit reached")
+
+func CreateProviderNode(node *model.ProviderNode) error {
+	providerWriter.Lock()
+	defer providerWriter.Unlock()
+	if !ProviderNetworkReady() {
+		return ErrProviderUnavailable
+	}
+	count, err := model.CountLiveProviderNodes(node.UserId, common.GetTimestamp())
+	if err != nil {
+		return err
+	}
+	if count >= int64(operation_setting.GetProviderSetting().MaxNodesPerUser) {
+		return ErrProviderNodeLimit
+	}
+	return model.CreateProviderNode(node)
 }
 
 func ProviderNodeHostname(id int) string { return "dibu-node-" + strconv.Itoa(id) }
-
-func providerBaseURL(ip string, port int) string {
-	return "http://" + net.JoinHostPort(ip, strconv.Itoa(port))
-}
 
 // clampProviderText bounds deployer-supplied display text to a column width
 // without leaving a split UTF-8 sequence.
@@ -327,8 +347,10 @@ func ProviderAgentState(node *model.ProviderNode) string {
 	case model.ProviderNodeStatusReview:
 		return "review"
 	case model.ProviderNodeStatusActive:
-		if node.Online {
-			return "online"
+		if node.Online && EffectiveProviderEndpoint(node) != nil && node.ChannelId > 0 {
+			if status, err := model.GetProviderChannelStatus(node.ChannelId); err == nil && status == common.ChannelStatusEnabled {
+				return "online"
+			}
 		}
 		return "offline"
 	default:
@@ -343,27 +365,87 @@ func ProviderAgentState(node *model.ProviderNode) string {
 // device that cannot be deleted now, or that was never matched, is deleted by
 // the sweeper's orphan pass because its key no longer belongs to a live node.
 func RevokeProviderNode(ctx context.Context, node *model.ProviderNode) error {
-	if err := model.RevokeProviderNode(node); err != nil {
+	providerWriter.Lock()
+	defer providerWriter.Unlock()
+	if err := ensureProviderWriter(); err != nil {
 		return err
 	}
-	if node.HeadscaleKeyId == "" {
+	node, err := model.GetProviderNode(node.Id)
+	if err != nil {
+		return err
+	}
+	ProviderEgressClose(node.Id)
+	if node.Status != model.ProviderNodeStatusRevoked {
+		if err := model.RevokeProviderNode(node); err != nil {
+			return err
+		}
+	}
+	if operation_setting.GetHeadscaleConfig().URL == "" {
+		if node.HeadscaleKeyId != "" || node.EffectiveEndpoint != "" {
+			return ErrProviderUnavailable
+		}
 		return nil
 	}
-	_ = expireProviderAuthKey(ctx, node.HeadscaleKeyId)
-	deviceId := node.HeadscaleNodeId
-	if deviceId == "" {
-		if devices, err := listHeadscaleNodes(ctx); err == nil {
-			if device, ok := findProviderDevice(devices, node.HeadscaleKeyId); ok {
-				deviceId = device.Id
+	if err := writeProviderPolicy(ctx, nil); err != nil {
+		closeProviderNetwork()
+		return err
+	}
+	if err := cleanupRevokedProvider(ctx, node); err != nil {
+		logger.LogWarn(ctx, common.LogText("provider node %d: network cleanup pending: %v", node.Id, err))
+		return err
+	}
+	return nil
+}
+
+func cleanupRevokedProvider(ctx context.Context, node *model.ProviderNode) error {
+	if node.HeadscaleKeyId != "" {
+		err := expireProviderAuthKey(ctx, node.HeadscaleKeyId)
+		if err != nil && !errors.Is(err, errHeadscaleMissing) {
+			return err
+		}
+		devices, err := listHeadscaleNodes(ctx)
+		if err != nil {
+			return err
+		}
+		for _, d := range devices {
+			if trustedProviderDevice(d) && d.preAuthKeyId() == node.HeadscaleKeyId {
+				if err := deleteHeadscaleNode(ctx, d.Id); err != nil && !errors.Is(err, errHeadscaleMissing) {
+					return err
+				}
 			}
 		}
 	}
-	if deviceId != "" {
-		if err := deleteHeadscaleNode(ctx, deviceId); err != nil {
-			common.SysError(common.LogText("provider node %d: delete headscale device: %v", node.Id, err))
+	// An uncertain issuance has no remote key ID; its absolute validity
+	// deadline was recorded before the create, and it can never gain a grant.
+	if node.IssuingUntil > common.GetTimestamp() {
+		return errors.New("waiting for uncertain pre-auth key to expire")
+	}
+	return model.DB.Model(&model.ProviderNode{}).Where("id = ? AND status = ?", node.Id, model.ProviderNodeStatusRevoked).Update("cleanup_pending", false).Error
+}
+
+func retryProviderCleanup(ctx context.Context) {
+	var rows []*model.ProviderNode
+	if err := model.DB.Where("status = ? AND cleanup_pending = ?", model.ProviderNodeStatusRevoked, true).Order("id").Find(&rows).Error; err != nil {
+		return
+	}
+	for _, node := range rows {
+		if err := cleanupRevokedProvider(ctx, node); err != nil {
+			logger.LogWarn(ctx, common.LogText("provider node %d: network cleanup pending: %v", node.Id, err))
 		}
 	}
-	return nil
+}
+
+func ApproveProviderNode(id int) error {
+	providerWriter.Lock()
+	defer providerWriter.Unlock()
+	node, err := model.GetProviderNode(id)
+	if err != nil {
+		return err
+	}
+	if !ProviderNetworkReady() || EffectiveProviderEndpoint(node) == nil || !node.Online || node.Models == "" {
+		return model.ErrProviderNodeStateChanged
+	}
+	return model.ApproveProviderNode(id)
 }
 
 // ---- sweeper ----
@@ -378,13 +460,17 @@ func StartProviderNetworkSweeper() {
 		if !common.IsMasterNode {
 			return
 		}
+		providerWriter.Lock()
+		if err := retireLegacyProviders(); err != nil {
+			common.SysError(common.LogText("provider legacy retirement: %v", err))
+		}
+		providerWriter.Unlock()
 		gopool.Go(func() {
 			ticker := time.NewTicker(providerSweepInterval)
 			defer ticker.Stop()
-			for range ticker.C {
-				if operation_setting.ProviderNetworkReady() {
-					SweepProviderNodes(context.Background())
-				}
+			for {
+				SweepProviderNodes(context.Background())
+				<-ticker.C
 			}
 		})
 	})
@@ -398,77 +484,124 @@ func SweepProviderNodes(ctx context.Context) {
 	}
 	defer providerSweepRunning.Store(false)
 
-	// Devices first, then nodes: a device can only have joined with a key
-	// that was committed to the database before it was handed out, so every
-	// legitimate device in this list has its key in the node list below.
+	providerWriter.Lock()
+	if err := prepareProviderPolicy(ctx); err != nil {
+		providerWriter.Unlock()
+		if operation_setting.ProviderNetworkReady() {
+			logger.LogWarn(ctx, common.LogText("provider reconciliation: %v", err))
+		}
+		return
+	}
 	devices, err := listHeadscaleNodes(ctx)
 	if err != nil {
-		logger.LogWarn(ctx, common.LogText("provider sweep: list headscale nodes: %v", err))
+		closeProviderNetwork()
+		providerWriter.Unlock()
 		return
 	}
 	nodes, err := model.ListSweepProviderNodes()
 	if err != nil {
+		closeProviderNetwork()
+		providerWriter.Unlock()
 		return
 	}
-	liveKeys := make(map[string]bool, len(nodes))
-	liveDevices := make(map[string]bool, len(nodes))
+	retryProviderCleanup(ctx)
+	keys := map[string]bool{}
 	for _, node := range nodes {
-		liveKeys[node.HeadscaleKeyId] = node.HeadscaleKeyId != ""
-		liveDevices[node.HeadscaleNodeId] = node.HeadscaleNodeId != ""
+		if node.HeadscaleKeyId != "" {
+			keys[node.HeadscaleKeyId] = true
+		}
 	}
 	for _, d := range devices {
-		keyId := d.preAuthKeyId()
-		// Only provider devices with a known key are ever deleted.
-		if !slices.Contains(d.Tags, ProviderTag) || keyId == "" || liveKeys[keyId] || liveDevices[d.Id] {
-			continue
-		}
-		if err := deleteHeadscaleNode(ctx, d.Id); err != nil {
-			logger.LogWarn(ctx, common.LogText("provider sweep: delete orphan device %s: %v", d.Id, err))
+		if trustedProviderDevice(d) && d.preAuthKeyId() != "" && !keys[d.preAuthKeyId()] {
+			_ = deleteHeadscaleNode(ctx, d.Id)
 		}
 	}
+	verified := map[int]int64{}
+	changed := false
+	for _, node := range nodes {
+		if e := EffectiveProviderEndpoint(node); e != nil {
+			addr, err := canonicalProviderEndpoint(*e)
+			if err == nil {
+				_, err = providerOwnerInInventory(devices, node, addr.Addr())
+			}
+			if err == nil {
+				verified[node.Id] = node.EndpointGeneration
+			} else {
+				ProviderEgressClose(node.Id)
+				if err := model.StageProviderEndpoint(node, node.DesiredEndpoint); err != nil {
+					closeProviderNetwork()
+					providerWriter.Unlock()
+					return
+				}
+				changed = true
+			}
+		}
+		d, matched := findProviderDevice(devices, node.HeadscaleKeyId)
+		if matched && (node.HeadscaleNodeId == "" || node.HeadscaleNodeId == d.Id) && (node.HeadscaleNodeId != d.Id || !slices.Contains(d.IpAddresses, node.TailnetIp)) {
+			_ = model.SetProviderNodeTailnet(node, d.Id, providerDeviceIP(d.IpAddresses))
+		}
+	}
+	if changed {
+		if err := writeProviderPolicy(ctx, nil); err != nil {
+			closeProviderNetwork()
+			providerWriter.Unlock()
+			return
+		}
+	}
+	providerWriter.Unlock()
 
-	// Probes are independent per node; bound concurrency so offline nodes
-	// (each costing a probe timeout) cannot stretch a pass.
 	sem := make(chan struct{}, providerProbeConcurrency)
 	var wg sync.WaitGroup
 	for _, node := range nodes {
 		sem <- struct{}{}
-		wg.Go(func() {
-			defer func() { <-sem }()
-			sweepProviderNode(ctx, node, devices)
-		})
+		wg.Go(func() { defer func() { <-sem }(); sweepProviderNode(ctx, node.Id, verified[node.Id]) })
 	}
 	wg.Wait()
 }
 
-func sweepProviderNode(ctx context.Context, node *model.ProviderNode, devices []headscaleNode) {
-	// Match the device to the key this gateway issued; never trust a claimed IP.
-	ip := ""
-	if device, ok := findProviderDevice(devices, node.HeadscaleKeyId); ok {
-		ip = firstIPv4(device.IpAddresses)
-		if device.Id != node.HeadscaleNodeId || ip != node.TailnetIp {
-			if err := model.SetProviderNodeTailnet(node, device.Id, ip, providerBaseURL(ip, node.EnginePort)); err != nil {
-				return
-			}
-			node.HeadscaleNodeId, node.TailnetIp = device.Id, ip
+func sweepProviderNode(ctx context.Context, id int, verifiedGeneration int64) {
+	providerWriter.Lock()
+	node, err := model.GetProviderNode(id)
+	if err != nil || node.Status == model.ProviderNodeStatusRevoked || node.DesiredEndpoint == "" || !ProviderNetworkReady() {
+		providerWriter.Unlock()
+		return
+	}
+	if verifiedGeneration == 0 || verifiedGeneration != node.EndpointGeneration || EffectiveProviderEndpoint(node) == nil {
+		_, err = publishProviderEndpoint(ctx, node, ProviderEndpoint{Type: ProviderEndpointTailscale, URL: node.DesiredEndpoint}, true)
+		if err != nil {
+			providerWriter.Unlock()
+			return
 		}
+		node, err = model.GetProviderNode(id)
 	}
-
+	providerWriter.Unlock()
+	if err != nil {
+		return
+	}
+	probe := probeProviderEngine(ctx, node)
+	providerWriter.Lock()
+	defer providerWriter.Unlock()
+	current, err := model.GetProviderNode(id)
+	if err != nil {
+		closeProviderNetwork()
+		return
+	}
+	if !ProviderNetworkReady() || current.EndpointGeneration != node.EndpointGeneration || EffectiveProviderEndpoint(current) == nil {
+		return
+	}
+	node = current
 	now := common.GetTimestamp()
-	probe := providerProbe{err: errors.New("node has not joined the tailnet")}
-	if ip != "" {
-		probe = probeProviderEngine(ctx, node, ip)
-	}
 	errText := ""
 	if probe.err != nil {
 		errText = probe.err.Error()
 	}
 	if err := model.RecordProviderNodeProbe(node, probe.err == nil, probe.explicit, errText, providerFailuresToOffline, now); err != nil {
+		withdrawFailedProbe(ctx, node, err)
 		return
 	}
-	if probe.err == nil && strings.Join(probe.models, ",") != node.Models {
+	if probe.models != nil && strings.Join(probe.models, ",") != node.Models {
 		if err := model.SetProviderNodeModels(node, probe.models, providerParamOverride(probe.models)); err != nil {
-			logger.LogWarn(ctx, common.LogText("provider node %d: update models: %v", node.Id, err))
+			withdrawFailedProbe(ctx, node, err)
 			return
 		}
 		node.Models = strings.Join(probe.models, ",")
@@ -480,14 +613,30 @@ func sweepProviderNode(ctx context.Context, node *model.ProviderNode, devices []
 			promoteProviderNode(ctx, node)
 		}
 	case model.ProviderNodeStatusReview, model.ProviderNodeStatusActive:
-		updateProviderNodeOnline(node)
+		if err := updateProviderNodeOnline(node); err != nil {
+			withdrawFailedProbe(ctx, node, err)
+		}
+	}
+}
+
+// A new health or model observation supersedes the old one even when the
+// database fails to save it. Retract this generation and require a fresh proof.
+func withdrawFailedProbe(ctx context.Context, node *model.ProviderNode, cause error) {
+	logger.LogWarn(ctx, common.LogText("provider node %d: probe persistence failed: %v", node.Id, cause))
+	ProviderEgressClose(node.Id)
+	if err := model.StageProviderEndpoint(node, node.DesiredEndpoint); err != nil {
+		closeProviderNetwork()
+		return
+	}
+	if err := writeProviderPolicy(ctx, nil); err != nil {
+		closeProviderNetwork()
 	}
 }
 
 // updateProviderNodeOnline applies hysteresis to probe results and, for
 // active nodes, drives the channel: offline -> automatically disabled, back
 // online -> enabled. A channel an administrator disabled by hand stays off.
-func updateProviderNodeOnline(node *model.ProviderNode) {
+func updateProviderNodeOnline(node *model.ProviderNode) error {
 	online := node.Online
 	if node.ProbeFailures >= providerFailuresToOffline {
 		online = false
@@ -499,17 +648,21 @@ func updateProviderNodeOnline(node *model.ProviderNode) {
 		// while probes pass. Treat that as going offline, so the channel
 		// comes back only after fresh consecutive good probes instead of on
 		// the very next sweep.
-		if status, err := model.GetProviderChannelStatus(node.ChannelId); err == nil && status == common.ChannelStatusAutoDisabled {
+		status, err := model.GetProviderChannelStatus(node.ChannelId)
+		if err != nil {
+			return err
+		}
+		if status == common.ChannelStatusAutoDisabled {
 			online = false
 		}
 	}
 	if online != node.Online {
 		if err := model.SetProviderNodeOnline(node, online); err != nil {
-			return
+			return err
 		}
 	}
 	if node.Status != model.ProviderNodeStatusActive || node.ChannelId == 0 {
-		return
+		return nil
 	}
 	var err error
 	if online {
@@ -517,43 +670,40 @@ func updateProviderNodeOnline(node *model.ProviderNode) {
 	} else {
 		_, err = model.SetProviderChannelStatus(node.ChannelId, []int{common.ChannelStatusEnabled}, common.ChannelStatusAutoDisabled)
 	}
-	if err != nil {
-		common.SysError(common.LogText("provider node %d: set channel status: %v", node.Id, err))
-	}
+	return err
 }
 
 func promoteProviderNode(ctx context.Context, node *model.ProviderNode) {
 	setting := operation_setting.GetProviderSetting()
-	baseURL := providerBaseURL(node.TailnetIp, node.EnginePort)
+	baseURL := node.EffectiveEndpoint
 	tag := providerChannelTag
 	priority := int64(0)
 	weight := uint(1)
 	remark := fmt.Sprintf("provider node %d, user %d", node.Id, node.UserId)
 	channel := &model.Channel{
-		Type:        constant.ChannelTypeOpenAI,
-		Key:         node.EngineKey,
-		Status:      common.ChannelStatusManuallyDisabled,
-		Name:        ProviderChannelName(node.Id),
-		Weight:      &weight,
-		CreatedTime: common.GetTimestamp(),
-		BaseURL:     &baseURL,
-		Models:      node.Models,
-		Group:       setting.ChannelGroup,
-		Priority:    &priority,
-		Tag:         &tag,
-		Remark:      &remark,
+		ProviderNodeID: node.Id,
+		Type:           constant.ChannelTypeOpenAI,
+		Key:            node.EngineKey,
+		Status:         common.ChannelStatusManuallyDisabled,
+		Name:           ProviderChannelName(node.Id),
+		Weight:         &weight,
+		CreatedTime:    common.GetTimestamp(),
+		BaseURL:        &baseURL,
+		Models:         node.Models,
+		Group:          setting.ChannelGroup,
+		Priority:       &priority,
+		Tag:            &tag,
+		Remark:         &remark,
 	}
 	if override := providerParamOverride(strings.Split(node.Models, ",")); override != "" {
 		channel.ParamOverride = &override
 	}
-	// The channel reaches the node the same way the probes do.
-	channel.SetSetting(dto.ChannelSettings{Proxy: operation_setting.GetHeadscaleConfig().TailnetProxy})
 	if err := model.PromoteProviderNodeToReview(node, channel); err != nil {
 		logger.LogWarn(ctx, common.LogText("provider node %d: create channel: %v", node.Id, err))
 		return
 	}
 	node.Status, node.ChannelId = model.ProviderNodeStatusReview, channel.Id
-	updateProviderNodeOnline(node)
+	_ = model.SetProviderNodeOnline(node, true)
 }
 
 // ProviderChannelName names the channel of a provider node; settlement uses
@@ -635,15 +785,22 @@ type providerProbe struct {
 // probeProviderEngine checks that the engine is ready and reads which catalog
 // models it serves, using the node's key. An engine can list its models while
 // weights are still loading, so /health must also report ready.
-func probeProviderEngine(ctx context.Context, node *model.ProviderNode, ip string) providerProbe {
-	base := providerBaseURL(ip, node.EnginePort)
+func probeProviderEngine(ctx context.Context, node *model.ProviderNode) providerProbe {
+	base := node.EffectiveEndpoint
+	client, err := providerProbeHTTPClient(node.Id, node.EndpointGeneration, base)
+	if err != nil {
+		return providerProbe{err: err, explicit: true}
+	}
 	var health struct {
 		Status *string `json:"status"`
 	}
-	if status, err := getProviderEngineJSON(ctx, base+"/health", node.EngineKey, &health); err != nil {
+	if status, err := getProviderEngineJSON(ctx, client, base+"/health", node.EngineKey, &health); err != nil {
 		return providerProbe{err: err, explicit: status != 0}
 	}
-	if health.Status != nil && *health.Status != "ok" {
+	if health.Status == nil {
+		return providerProbe{err: errors.New("missing engine health status"), explicit: true}
+	}
+	if *health.Status != "ok" {
 		return providerProbe{err: fmt.Errorf("engine not ready: %s", clampProviderText(*health.Status, 64)), explicit: true}
 	}
 	var listed struct {
@@ -651,7 +808,7 @@ func probeProviderEngine(ctx context.Context, node *model.ProviderNode, ip strin
 			Id string `json:"id"`
 		} `json:"data"`
 	}
-	if status, err := getProviderEngineJSON(ctx, base+"/v1/models", node.EngineKey, &listed); err != nil {
+	if status, err := getProviderEngineJSON(ctx, client, base+"/v1/models", node.EngineKey, &listed); err != nil {
 		return providerProbe{err: err, explicit: status != 0}
 	}
 	var served []string
@@ -661,27 +818,29 @@ func probeProviderEngine(ctx context.Context, node *model.ProviderNode, ip strin
 		}
 	}
 	if len(served) == 0 {
-		return providerProbe{err: errors.New("no catalog model served"), explicit: true}
+		return providerProbe{models: []string{}, err: errors.New("no catalog model served"), explicit: true}
 	}
 	slices.Sort(served)
 	return providerProbe{models: served}
 }
 
 // getProviderEngineJSON GETs a JSON document from a node's engine and returns
-// the HTTP status it answered with (0 when it could not be reached). A body
-// that is not JSON is accepted for /health (out stays zero).
-func getProviderEngineJSON(ctx context.Context, url, engineKey string, out any) (int, error) {
+// the HTTP status it answered with (0 when it could not be reached).
+func getProviderEngineJSON(ctx context.Context, client *http.Client, url, engineKey string, out any) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return 0, err
 	}
 	req.Header.Set("Authorization", "Bearer "+engineKey)
-	resp, err := providerProbeClient().Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, fmt.Errorf("engine unreachable: %w", err)
 	}
 	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
+	if err != nil || len(data) > 1<<20 {
+		return resp.StatusCode, errors.New("invalid engine response body")
+	}
 	path := req.URL.Path
 	if resp.StatusCode != http.StatusOK {
 		var reason struct {
@@ -692,20 +851,26 @@ func getProviderEngineJSON(ctx context.Context, url, engineKey string, out any) 
 		}
 		return resp.StatusCode, fmt.Errorf("engine %s: HTTP %d", path, resp.StatusCode)
 	}
-	if len(bytes.TrimSpace(data)) == 0 && path == "/health" {
-		return resp.StatusCode, nil
-	}
-	if err := common.Unmarshal(data, out); err != nil && path != "/health" {
+
+	if err := common.Unmarshal(data, out); err != nil {
 		return resp.StatusCode, fmt.Errorf("engine %s: %w", path, err)
 	}
 	return resp.StatusCode, nil
 }
 
-func firstIPv4(addrs []string) string {
-	for _, a := range addrs {
-		if ip := net.ParseIP(a); ip != nil && ip.To4() != nil {
-			return a
+func providerDeviceIP(addrs []string) string {
+	var v6 string
+	for _, raw := range addrs {
+		ip, err := netip.ParseAddr(raw)
+		if err != nil || ip.Zone() != "" {
+			continue
+		}
+		if providerTailV4.Contains(ip) {
+			return ip.String()
+		}
+		if v6 == "" && providerTailV6.Contains(ip) {
+			v6 = ip.String()
 		}
 	}
-	return ""
+	return v6
 }

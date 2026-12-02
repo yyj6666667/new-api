@@ -13,8 +13,9 @@ func registerProviderRoutes(apiRouter *gin.RouterGroup) {
 
 	// Deployer API: the catalog is public, enrollment takes the enrollment
 	// token, and /me takes the node_key.
-	providerRoute.GET("/agent/models", controller.GetProviderCatalog)
+	providerRoute.GET("/agent/requirements", controller.GetProviderRequirements)
 	providerRoute.POST("/agent/enroll", middleware.CriticalRateLimit(), controller.EnrollProviderNode)
+	providerRoute.PUT("/agent/me/endpoint", controller.PublishProviderEndpoint)
 	providerRoute.GET("/agent/me", controller.GetProviderAgentMe)
 
 	ownRoute := providerRoute.Group("/nodes", middleware.UserAuth())

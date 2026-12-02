@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -81,17 +82,30 @@ type TokenCountMeta struct {
 	estimatePromptTokens int
 }
 
+// ProviderDispatch pins the verified endpoint and its billing identity before reservation.
+type ProviderDispatch struct {
+	ModelName string
+	NodeID    int
+	OwnerID   int
+	ChannelID int
+	BaseURL   string
+	NodeKey   string       `json:"-"`
+	Client    *http.Client `json:"-"`
+}
+
 type RelayInfo struct {
-	TokenId           int
-	TokenKey          string
-	TokenGroup        string
-	UserId            int
-	UsingGroup        string // 使用的分组，当auto跨分组重试时，会变动
-	UserGroup         string // 用户所在分组
-	TokenUnlimited    bool
-	StartTime         time.Time
-	FirstResponseTime time.Time
-	isFirstResponse   bool
+	Provider                *ProviderDispatch `json:"-"`
+	ProviderSettlementError error             `json:"-"`
+	TokenId                 int
+	TokenKey                string
+	TokenGroup              string
+	UserId                  int
+	UsingGroup              string // 使用的分组，当auto跨分组重试时，会变动
+	UserGroup               string // 用户所在分组
+	TokenUnlimited          bool
+	StartTime               time.Time
+	FirstResponseTime       time.Time
+	isFirstResponse         bool
 	//SendLastReasoningResponse bool
 	IsStream               bool
 	IsGeminiBatchEmbedding bool
