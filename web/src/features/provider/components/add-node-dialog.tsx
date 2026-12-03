@@ -71,9 +71,7 @@ export function AddNodeDialog({ open, onOpenChange }: AddNodeDialogProps) {
       title={created ? t('Enrollment token') : t('Add a GPU node')}
       description={
         created
-          ? t(
-              'Give the platform address and this token to the deployer on your GPU machine.'
-            )
+          ? t('Waiting for provider functionality to be completed.')
           : t('Give the machine a name you will recognize.')
       }
       contentClassName='sm:max-w-2xl'

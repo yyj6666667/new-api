@@ -1,12 +1,12 @@
 {
   "translation": {
-    "Platform address": "平台位址",
-    "Copy platform address": "複製平台位址",
-    "Give the platform address and this token to the deployer on your GPU machine.": "將平台位址和此權杖交給 GPU 機器上的部署程式。",
-    "Waiting for the machine to join, publish its service address and become ready.": "等待機器加入網路、發布服務位址並就緒。",
     "360": "360",
     "1000": "1000",
     "10000": "10000",
+    "Platform address": "平台位址",
+    "Copy platform address": "複製平台位址",
+    "Waiting for provider functionality to be completed.": "等待 provider 邏輯完善",
+    "Waiting for the machine to join, publish its service address and become ready.": "等待機器加入網路、發布服務位址並就緒。",
     "_copy": "_複製",
     "，": "，",
     ", and": "，和",
@@ -7789,7 +7789,6 @@
     "Since midnight, your local time": "從你當地時間零點起",
     "The deployer serves one of these models: {{models}}, on a port from {{min}} to {{max}}, then enrolls with this token. No root access or public IP is needed.": "部署程式從以下模型中選一個提供服務：{{models}}，連接埠範圍 {{min}} 到 {{max}}，然後用這個權杖接入。不需要 root 權限，也不需要公網 IP。",
     "The enrollment token expired before it was used. Remove this node and add a new one.": "接入權杖在使用前已過期。請移除這個節點，再重新新增。",
-    "Your machine serves a platform model and connects to the gateway on its own; it needs no public IP. A node serves customers after an administrator approves it, and you earn {{share}} of what customers pay for its requests.": "你的機器執行平台指定的模型，並自行連接閘道，無需公網 IP。節點經管理員核准後開始為客戶服務，你獲得客戶為這些請求所付費用的 {{share}}。",
     "Your share": "你的分成",
     "Supply": "供給",
     "Estimated usage": "用量為估算"

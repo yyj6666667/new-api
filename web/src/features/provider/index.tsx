@@ -24,7 +24,6 @@ import { SectionPageLayout } from '@/components/layout'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { formatPercent } from '@/lib/format'
 
 import { getProviderEarningSummary } from './api'
 import { AddNodeDialog } from './components/add-node-dialog'
@@ -65,14 +64,6 @@ export function ProviderNodes() {
                   {t('Contributing compute is not open yet.')}
                 </AlertDescription>
               </Alert>
-            ) : null}
-            {enabled ? (
-              <p className='text-muted-foreground text-sm'>
-                {t(
-                  'Your machine serves a platform model and connects to the gateway on its own; it needs no public IP. A node serves customers after an administrator approves it, and you earn {{share}} of what customers pay for its requests.',
-                  { share: formatPercent((overview?.revenue_share ?? 0) * 100) }
-                )}
-              </p>
             ) : null}
             <EarningCards
               summary={summary.data}

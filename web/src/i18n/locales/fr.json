@@ -1,12 +1,12 @@
 {
   "translation": {
-    "Platform address": "Adresse de la plateforme",
-    "Copy platform address": "Copier l’adresse de la plateforme",
-    "Give the platform address and this token to the deployer on your GPU machine.": "Transmettez l’adresse de la plateforme et ce jeton au logiciel de déploiement de votre machine GPU.",
-    "Waiting for the machine to join, publish its service address and become ready.": "En attente de la connexion de la machine, de la publication de son adresse de service et de sa disponibilité.",
     "360": "360",
     "1000": "1000",
     "10000": "10000",
+    "Platform address": "Adresse de la plateforme",
+    "Copy platform address": "Copier l’adresse de la plateforme",
+    "Waiting for provider functionality to be completed.": "Les fonctionnalités du fournisseur sont en cours de développement.",
+    "Waiting for the machine to join, publish its service address and become ready.": "En attente de la connexion de la machine, de la publication de son adresse de service et de sa disponibilité.",
     "_copy": "_copie",
     "，": ", ",
     ", and": ", et",
@@ -7789,7 +7789,6 @@
     "Since midnight, your local time": "Depuis minuit, heure locale",
     "The deployer serves one of these models: {{models}}, on a port from {{min}} to {{max}}, then enrolls with this token. No root access or public IP is needed.": "Le déployeur sert l'un de ces modèles : {{models}}, sur un port de {{min}} à {{max}}, puis s'inscrit avec ce jeton. Aucun accès root ni IP publique n'est nécessaire.",
     "The enrollment token expired before it was used. Remove this node and add a new one.": "Le jeton d'inscription a expiré avant d'être utilisé. Supprimez ce nœud et ajoutez-en un nouveau.",
-    "Your machine serves a platform model and connects to the gateway on its own; it needs no public IP. A node serves customers after an administrator approves it, and you earn {{share}} of what customers pay for its requests.": "Votre machine sert un modèle de la plateforme et se connecte seule à la passerelle ; aucune IP publique n'est nécessaire. Un nœud sert les clients après l'approbation d'un administrateur, et vous gagnez {{share}} de ce que les clients paient pour ses requêtes.",
     "Your share": "Votre part",
     "Supply": "Fournir",
     "Estimated usage": "Usage estimé"

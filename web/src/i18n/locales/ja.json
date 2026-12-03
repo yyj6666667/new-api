@@ -1,12 +1,12 @@
 {
   "translation": {
-    "Platform address": "プラットフォームのアドレス",
-    "Copy platform address": "プラットフォームのアドレスをコピー",
-    "Give the platform address and this token to the deployer on your GPU machine.": "プラットフォームのアドレスとこのトークンを GPU マシンのデプロイヤーに渡してください。",
-    "Waiting for the machine to join, publish its service address and become ready.": "マシンのネットワーク参加、サービスアドレスの公開、準備完了を待っています。",
     "360": "360",
     "1000": "1000",
     "10000": "10000",
+    "Platform address": "プラットフォームのアドレス",
+    "Copy platform address": "プラットフォームのアドレスをコピー",
+    "Waiting for provider functionality to be completed.": "プロバイダー機能の完成をお待ちください。",
+    "Waiting for the machine to join, publish its service address and become ready.": "マシンのネットワーク参加、サービスアドレスの公開、準備完了を待っています。",
     "_copy": "_copy",
     "，": "、",
     ", and": "、および",
@@ -7789,7 +7789,6 @@
     "Since midnight, your local time": "現地時間の午前 0 時から",
     "The deployer serves one of these models: {{models}}, on a port from {{min}} to {{max}}, then enrolls with this token. No root access or public IP is needed.": "デプロイヤーは次のいずれかのモデルを {{min}} から {{max}} のポートで提供し、このトークンで登録します：{{models}}。root 権限もパブリック IP も不要です。",
     "The enrollment token expired before it was used. Remove this node and add a new one.": "登録トークンは使用される前に期限切れになりました。このノードを削除して、新しく追加してください。",
-    "Your machine serves a platform model and connects to the gateway on its own; it needs no public IP. A node serves customers after an administrator approves it, and you earn {{share}} of what customers pay for its requests.": "お使いのマシンはプラットフォームのモデルを提供し、自らゲートウェイに接続します。パブリック IP は不要です。ノードは管理者の承認後に顧客へのサービスを開始し、そのリクエストに対して顧客が支払う金額の {{share}} があなたの収益になります。",
     "Your share": "あなたの取り分",
     "Supply": "供給",
     "Estimated usage": "推定使用量"

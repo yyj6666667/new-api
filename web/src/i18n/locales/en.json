@@ -1,12 +1,12 @@
 {
   "translation": {
-    "Platform address": "Platform address",
-    "Copy platform address": "Copy platform address",
-    "Give the platform address and this token to the deployer on your GPU machine.": "Give the platform address and this token to the deployer on your GPU machine.",
-    "Waiting for the machine to join, publish its service address and become ready.": "Waiting for the machine to join, publish its service address and become ready.",
     "360": "360",
     "1000": "1000",
     "10000": "10000",
+    "Platform address": "Platform address",
+    "Copy platform address": "Copy platform address",
+    "Waiting for provider functionality to be completed.": "Waiting for provider functionality to be completed.",
+    "Waiting for the machine to join, publish its service address and become ready.": "Waiting for the machine to join, publish its service address and become ready.",
     "_copy": "_copy",
     "，": ", ",
     ", and": ", and",
@@ -7789,7 +7789,6 @@
     "Since midnight, your local time": "Since midnight, your local time",
     "The deployer serves one of these models: {{models}}, on a port from {{min}} to {{max}}, then enrolls with this token. No root access or public IP is needed.": "The deployer serves one of these models: {{models}}, on a port from {{min}} to {{max}}, then enrolls with this token. No root access or public IP is needed.",
     "The enrollment token expired before it was used. Remove this node and add a new one.": "The enrollment token expired before it was used. Remove this node and add a new one.",
-    "Your machine serves a platform model and connects to the gateway on its own; it needs no public IP. A node serves customers after an administrator approves it, and you earn {{share}} of what customers pay for its requests.": "Your machine serves a platform model and connects to the gateway on its own; it needs no public IP. A node serves customers after an administrator approves it, and you earn {{share}} of what customers pay for its requests.",
     "Your share": "Your share",
     "Supply": "Supply",
     "Estimated usage": "Estimated usage"
