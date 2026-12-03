@@ -529,3 +529,10 @@ func RevokeProviderNode(node *ProviderNode) error {
 	}
 	return err
 }
+
+// CompleteRevokedProviderCleanup forgets control-plane IDs together with the
+// retry marker, retaining the local node for historical earnings and status.
+func CompleteRevokedProviderCleanup(id int) error {
+	return DB.Model(&ProviderNode{}).Where("id = ? AND status = ? AND cleanup_pending = ?", id, ProviderNodeStatusRevoked, true).
+		Updates(map[string]any{"headscale_key_id": "", "headscale_node_id": "", "cleanup_pending": false}).Error
+}

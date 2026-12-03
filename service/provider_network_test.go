@@ -580,13 +580,46 @@ func TestProviderNodeLifecycle(t *testing.T) {
 		t.Fatal("stale probe did not finish")
 	}
 	require.Error(t, revokeErr)
-	require.Empty(t, nodeOf(t, node.Id).Models)
+	pendingCleanup := nodeOf(t, node.Id)
+	require.True(t, pendingCleanup.CleanupPending)
+	require.Equal(t, "2", pendingCleanup.HeadscaleKeyId)
+	require.Equal(t, "91", pendingCleanup.HeadscaleNodeId)
+	require.Empty(t, pendingCleanup.Models)
 	assert.Equal(t, common.ChannelStatusManuallyDisabled, channelOf(t, stored.ChannelId).Status)
 	assert.Contains(t, hs.expired, "2")
 	assert.Equal(t, "removed", ProviderAgentState(nodeOf(t, node.Id)))
 	hs.failDelete = false
+	// Leave evidence for a human to reconcile a device whose ownership changed.
+	hs.setDevices(headscaleNode{Id: "91", Tags: []string{"tag:dibu-gateway"}})
+	require.Error(t, cleanupRevokedProvider(ctx, pendingCleanup))
+	require.NotContains(t, hs.deletedIds(), "91")
+	require.True(t, nodeOf(t, node.Id).CleanupPending)
+	hs.setDevices(device)
+	require.NoError(t, model.DB.Model(pendingCleanup).Update("issuing_until", common.GetTimestamp()+3600).Error)
 	sweepTimes(1)
 	assert.Contains(t, hs.deletedIds(), "91")
+	require.True(t, nodeOf(t, node.Id).CleanupPending, "the issuance deadline still permits an unknown key to join")
+	require.Equal(t, "2", nodeOf(t, node.Id).HeadscaleKeyId)
+	require.NoError(t, model.DB.Model(pendingCleanup).Update("issuing_until", 0).Error)
+	sweepTimes(1)
+	removed := nodeOf(t, node.Id)
+	require.False(t, removed.CleanupPending)
+	require.Empty(t, removed.HeadscaleNodeId)
+	require.Empty(t, removed.HeadscaleKeyId)
+	require.Equal(t, stored.NodeKeyHash, removed.NodeKeyHash)
+	require.Equal(t, "removed", ProviderAgentState(removed))
+	t.Run("repeat removal after replacing Headscale", func(t *testing.T) {
+		var calls atomic.Int64
+		replacement := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer replacement.Close()
+		t.Setenv("DIBU_HEADSCALE_URL", replacement.URL)
+		require.NoError(t, RevokeProviderNode(ctx, stored), "even a stale caller reloads the completed removal")
+		retryProviderCleanup(ctx)
+		require.Zero(t, calls.Load(), "old control-plane IDs must never reach the new instance")
+	})
 	assert.Equal(t, common.ChannelStatusManuallyDisabled, channelOf(t, stored.ChannelId).Status,
 		"a revoked node's channel stays off")
 

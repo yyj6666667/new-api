@@ -367,11 +367,16 @@ func ProviderAgentState(node *model.ProviderNode) string {
 func RevokeProviderNode(ctx context.Context, node *model.ProviderNode) error {
 	providerWriter.Lock()
 	defer providerWriter.Unlock()
-	if err := ensureProviderWriter(); err != nil {
-		return err
-	}
 	node, err := model.GetProviderNode(node.Id)
 	if err != nil {
+		return err
+	}
+	// Remote IDs belong to one Headscale instance. A completed removal must
+	// remain local even if the control plane has since been replaced.
+	if node.Status == model.ProviderNodeStatusRevoked && !node.CleanupPending {
+		return nil
+	}
+	if err := ensureProviderWriter(); err != nil {
 		return err
 	}
 	ProviderEgressClose(node.Id)
@@ -403,15 +408,23 @@ func cleanupRevokedProvider(ctx context.Context, node *model.ProviderNode) error
 		if err != nil && !errors.Is(err, errHeadscaleMissing) {
 			return err
 		}
+	}
+	if node.HeadscaleKeyId != "" || node.HeadscaleNodeId != "" {
 		devices, err := listHeadscaleNodes(ctx)
 		if err != nil {
 			return err
 		}
 		for _, d := range devices {
-			if trustedProviderDevice(d) && d.preAuthKeyId() == node.HeadscaleKeyId {
-				if err := deleteHeadscaleNode(ctx, d.Id); err != nil && !errors.Is(err, errHeadscaleMissing) {
-					return err
-				}
+			matchesKey := node.HeadscaleKeyId != "" && d.preAuthKeyId() == node.HeadscaleKeyId
+			matchesDevice := node.HeadscaleNodeId != "" && d.Id == node.HeadscaleNodeId
+			if !matchesKey && !matchesDevice {
+				continue
+			}
+			if !matchesKey || !trustedProviderDevice(d) {
+				return errors.New("cannot verify ownership of remaining Headscale device")
+			}
+			if err := deleteHeadscaleNode(ctx, d.Id); err != nil && !errors.Is(err, errHeadscaleMissing) {
+				return err
 			}
 		}
 	}
@@ -420,7 +433,7 @@ func cleanupRevokedProvider(ctx context.Context, node *model.ProviderNode) error
 	if node.IssuingUntil > common.GetTimestamp() {
 		return errors.New("waiting for uncertain pre-auth key to expire")
 	}
-	return model.DB.Model(&model.ProviderNode{}).Where("id = ? AND status = ?", node.Id, model.ProviderNodeStatusRevoked).Update("cleanup_pending", false).Error
+	return model.CompleteRevokedProviderCleanup(node.Id)
 }
 
 func retryProviderCleanup(ctx context.Context) {
